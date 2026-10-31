@@ -46,12 +46,12 @@ class DuelWagerGuiMockBukkitTest : StringSpec({
             fixture.textAt(29).contains("Без денежной ставки") shouldBe true
             fixture.click(12)
             fixture.enterStake("12.34")
-            fixture.textAt(40).contains("12.34 💰") shouldBe true
-            fixture.textAt(40).contains("24.68 💰") shouldBe true
+            fixture.textAt(40).contains("12.34💰") shouldBe true
+            fixture.textAt(40).contains("24.68💰") shouldBe true
             fixture.player.openInventory.topInventory.getItem(40)!!.lore()!!.first().plain() shouldBe ""
             fixture.click(16)
             fixture.click(36)
-            fixture.textAt(29).contains("12.34 💰") shouldBe true
+            fixture.textAt(29).contains("12.34💰") shouldBe true
             fixture.click(38)
             fixture.click(11)
             fixture.statistics.presets(PlayerId(fixture.player.uniqueId)).join().single().rules.stakeMinor shouldBe 1234L
@@ -59,7 +59,7 @@ class DuelWagerGuiMockBukkitTest : StringSpec({
             fixture.click(29, ClickType.RIGHT)
             fixture.textAt(29).contains("Без денежной ставки") shouldBe true
             fixture.click(38)
-            fixture.textAt(11).contains("12.34 💰") shouldBe true
+            fixture.textAt(11).contains("12.34💰") shouldBe true
             fixture.click(11)
             fixture.click(40)
             fixture.sent.single().stakeMinor shouldBe 1234L
@@ -74,14 +74,14 @@ class DuelWagerGuiMockBukkitTest : StringSpec({
             fixture.click(29)
             fixture.chat("1.234").isCancelled shouldBe true
             fixture.gui.cancelStakeInput(fixture.player) shouldBe true
-            fixture.textAt(29).contains("10 💰") shouldBe true
+            fixture.textAt(29).contains("10💰") shouldBe true
             fixture.click(29)
             fixture.chat("отмена").isCancelled shouldBe true
-            fixture.textAt(29).contains("10 💰") shouldBe true
+            fixture.textAt(29).contains("10💰") shouldBe true
             fixture.click(29)
             fixture.clock.advanceSeconds(61)
             fixture.chat("99").isCancelled shouldBe true
-            fixture.textAt(29).contains("10 💰") shouldBe true
+            fixture.textAt(29).contains("10💰") shouldBe true
             fixture.click(29)
             fixture.gui.openMain(fixture.player)
             fixture.chat("99").isCancelled shouldBe false
@@ -118,13 +118,13 @@ class DuelWagerGuiMockBukkitTest : StringSpec({
                 val offer = fixture.locales.componentForLanguage(language, "wager.offer",
                     LocaleService.component("stake", wagerAmountComponent(1234)),
                     LocaleService.component("pot", wagerAmountComponent(2468)))
-                offer.plain().contains("12.34 💰") shouldBe true
-                offer.plain().contains("24.68 💰") shouldBe true
+                offer.plain().contains("12.34💰") shouldBe true
+                offer.plain().contains("24.68💰") shouldBe true
                 offer.requireWhiteCoins()
                 for (key in listOf("wager.paid", "wager.refunded")) {
                     val receipt = fixture.locales.componentForLanguage(language, key,
                         LocaleService.component("amount", wagerAmountComponent(200_000_000)))
-                    receipt.plain().contains("2000000 💰") shouldBe true
+                    receipt.plain().contains("2000000💰") shouldBe true
                     receipt.requireWhiteCoins()
                 }
                 val prompt = fixture.locales.componentForLanguage(language, "wager.input-prompt",

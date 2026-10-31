@@ -263,12 +263,12 @@ wager:
   paid: '<#2bba43>Приз за серию получен:</#2bba43> <gold><amount></gold>'
   refunded: '<#2bba43>Ставка возвращена:</#2bba43> <gold><amount></gold>'
   input-prompt: |-
-    <#e6fff3>Введи ставку в чат: от <white>0.01 💰</white> до <gold><maximum></gold>.</#e6fff3>
+    <#e6fff3>Введи ставку в чат: от <white>0.01💰</white> до <gold><maximum></gold>.</#e6fff3>
     <#e6fff3>До двух цифр после точки или запятой.</#e6fff3>
-    <#e6fff3><white>0 💰</white> — без ставки.</#e6fff3>
+    <#e6fff3><white>0💰</white> — без ставки.</#e6fff3>
     <#e6fff3>Отмена: <white>отмена</white> или <white>/duel cancel</white>. Время: <white><seconds> с</white>.</#e6fff3>
   input-invalid: |-
-    <#ffb347>Нужна сумма от <white>0 💰</white> до <gold><maximum></gold>.</#ffb347>
+    <#ffb347>Нужна сумма от <white>0💰</white> до <gold><maximum></gold>.</#ffb347>
     <#e6fff3>До двух цифр после точки или запятой.</#e6fff3>
     <#e6fff3>Попробуй снова или напиши <white>отмена</white>.</#e6fff3>
   input-cancelled: '<#e6fff3>Ввод отменён. Прежняя ставка сохранена.</#e6fff3>'

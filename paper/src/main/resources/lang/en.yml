@@ -263,12 +263,12 @@ wager:
   paid: '<#2bba43>Series prize received:</#2bba43> <gold><amount></gold>'
   refunded: '<#2bba43>Stake refunded:</#2bba43> <gold><amount></gold>'
   input-prompt: |-
-    <#e6fff3>Stake in chat: <white>0.01 💰</white> to <gold><maximum></gold>.</#e6fff3>
+    <#e6fff3>Stake in chat: <white>0.01💰</white> to <gold><maximum></gold>.</#e6fff3>
     <#e6fff3>Up to two decimal places, dot or comma.</#e6fff3>
-    <#e6fff3><white>0 💰</white> means no stake.</#e6fff3>
+    <#e6fff3><white>0💰</white> means no stake.</#e6fff3>
     <#e6fff3>Cancel: <white>cancel</white> or <white>/duel cancel</white>. Time: <white><seconds> s</white>.</#e6fff3>
   input-invalid: |-
-    <#ffb347>Enter an amount from <white>0 💰</white> to <gold><maximum></gold>.</#ffb347>
+    <#ffb347>Enter an amount from <white>0💰</white> to <gold><maximum></gold>.</#ffb347>
     <#e6fff3>Use up to two decimal places.</#e6fff3>
     <#e6fff3>Try again or type <white>cancel</white>.</#e6fff3>
   input-cancelled: '<#e6fff3>Input cancelled. Your previous stake is unchanged.</#e6fff3>'

@@ -8,7 +8,6 @@ import java.math.BigDecimal
 /** Player amounts are decimal coins; the domain and persistence use hundredths of a coin. */
 internal fun wagerAmountComponent(amountMinor: Long): Component =
     Component.text(BigDecimal.valueOf(amountMinor, 2).stripTrailingZeros().toPlainString())
-        .append(Component.text(" "))
         .append(Component.text("💰", NamedTextColor.WHITE))
 
 /** A plain decimal amount only: no exponent, sign, grouping, rounding or floating point. */
