@@ -516,6 +516,8 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val sourceA = File(plugin.dataFolder, "config.yml").readText()
             val loadoutsA = loadouts.readText()
             val englishLocaleA = englishLocale.readText()
+            val menus = File(plugin.dataFolder, ArcDuelsMenuLayouts.RESOURCE)
+            val menusA = menus.readText()
             val reloader =
                 ArcDuelsConfigReloader(
                     plugin,
@@ -530,11 +532,13 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
                         editConfig(plugin) { set("countdown-seconds", 9) }
                         editYaml(loadouts) { set("kits.classic.icon", "BLAZE_ROD") }
                         editYaml(englishLocale) { set("menu.main.challenge", "<red>ABA source B</red>") }
+                        menus.writeText("menus: { layouts: {} }")
                     },
                     beforeCommit = {
                         File(plugin.dataFolder, "config.yml").writeText(sourceA)
                         loadouts.writeText(loadoutsA)
                         englishLocale.writeText(englishLocaleA)
+                        menus.writeText(menusA)
                     },
                 ) {
                     idleReloadActivity()

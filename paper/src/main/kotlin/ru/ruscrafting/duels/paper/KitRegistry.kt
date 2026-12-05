@@ -140,25 +140,26 @@ class KitRegistry private constructor(
                     KitId(rawId) to kit
                 }
             }.toMap()
-            if (skippedMagicKits.isNotEmpty()) {
-                plugin.logger.warning(
-                    "Skipped magic duel kit(s) ${skippedMagicKits.joinToString(", ")} because ARC StaffSpells API is unavailable; ordinary kits remain enabled",
-                )
-            }
-            val defaultKit =
-                try {
-                    KitId(configuration.strictString("multiplayer.defaults.kit", "classic").trim().lowercase(Locale.ROOT))
-                } catch (failure: IllegalArgumentException) {
-                    throw IllegalArgumentException("multiplayer.defaults.kit must be a safe kit id", failure)
-                }
-            require(defaultKit in parsed) {
-                if (defaultKit.value in skippedMagicKits) {
-                    "multiplayer.defaults.kit '${defaultKit.value}' requires the ARC StaffSpells duel API, which is unavailable"
-                } else {
-                    "multiplayer.defaults.kit references unknown kit '${defaultKit.value}'"
-                }
-            }
+            val defaultKit = readDefaultKit(configuration)
+            checkAvailableKits(plugin, defaultKit, parsed, skippedMagicKits)
             return KitRegistry(parsed, defaultKit)
+        }
+
+        private fun readDefaultKit(configuration: Configuration): KitId =
+            try {
+                KitId(configuration.strictString("multiplayer.defaults.kit", "classic").trim().lowercase(Locale.ROOT))
+            } catch (failure: IllegalArgumentException) {
+                throw IllegalArgumentException("multiplayer.defaults.kit must be a safe kit id", failure)
+            }
+
+        private fun checkAvailableKits(plugin: JavaPlugin, default: KitId, kits: Map<KitId, DuelKit>, skipped: List<String>) {
+            if (skipped.isNotEmpty()) plugin.logger.warning(
+                "Skipped magic duel kit(s) ${skipped.joinToString(", ")} because ARC StaffSpells API is unavailable; ordinary kits remain enabled",
+            )
+            require(default in kits) {
+                if (default.value in skipped) "multiplayer.defaults.kit '${default.value}' requires the ARC StaffSpells duel API, which is unavailable"
+                else "multiplayer.defaults.kit references unknown kit '${default.value}'"
+            }
         }
 
         /** IO/default merging is already prepared; one fixed-inventory kit is bound per native step. */
@@ -169,25 +170,27 @@ class KitRegistry private constructor(
             return worker.submit {
                 loadouts.setDefaults(bundled)
                 val prepared = sections(configuration, loadouts)
-                val default = KitId(configuration.strictString("multiplayer.defaults.kit", "classic").trim().lowercase(Locale.ROOT))
-                prepared.entries.toList() to default
+                prepared.entries.toList() to readDefaultKit(configuration)
             }.thenCompose { (entries, default) ->
                 val iterator = entries.iterator()
                 val parsed = linkedMapOf<KitId, DuelKit>()
+                val skippedMagicKits = mutableListOf<String>()
                 val canonical = linkedMapOf<KitId, String>()
-                queue.submit({ plugin.isEnabled }) {
-                    if (iterator.hasNext()) {
-                        val (rawId, section) = iterator.next()
-                        val id = KitId(rawId)
-                        val kit = section.readKit(id, provider)
-                        if (kit != null) {
-                            parsed[id] = kit
-                            canonical[id] = kit.loadoutCanonical()
-                        } else plugin.logger.warning("Skipped magic duel kit $rawId because ARC StaffSpells API is unavailable")
+                queue.call({ plugin.isEnabled }) {
+                    queue.submit({ plugin.isEnabled }) {
+                        if (iterator.hasNext()) {
+                            val (rawId, section) = iterator.next()
+                            val id = KitId(rawId)
+                            val kit = section.readKit(id, provider)
+                            if (kit != null) {
+                                parsed[id] = kit
+                                canonical[id] = kit.loadoutCanonical()
+                            } else skippedMagicKits += rawId
+                        }
+                        !iterator.hasNext()
                     }
-                    !iterator.hasNext()
-                }.thenCompose { worker.submit {
-                    require(default in parsed) { "multiplayer.defaults.kit references unavailable kit '${default.value}'" }
+                }.thenCompose { it }.thenCompose { worker.submit {
+                    checkAvailableKits(plugin, default, parsed, skippedMagicKits)
                     KitRegistry(parsed, default, canonical.mapValues { (_, value) -> value.loadoutDigest() })
                 } }
             }

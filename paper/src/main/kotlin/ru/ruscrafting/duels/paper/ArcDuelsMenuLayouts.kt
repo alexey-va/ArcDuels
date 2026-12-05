@@ -75,8 +75,6 @@ internal class ArcDuelsMenuLayouts private constructor(catalog: MenuCatalog) {
             return parse(config)
         }
 
-        internal fun inspect(dataRoot: Path): ArcDuelsMenuLayouts = parse(Config(dataRoot, RESOURCE))
-
         internal fun loadResource(classLoader: ClassLoader): ArcDuelsMenuLayouts {
             val root = Files.createTempDirectory("arc-duels-menu-layouts")
             val target = root.resolve(RESOURCE)
@@ -89,7 +87,7 @@ internal class ArcDuelsMenuLayouts private constructor(catalog: MenuCatalog) {
 
         internal fun load(root: Path): ArcDuelsMenuLayouts = parse(Config(root, RESOURCE))
 
-        private fun parse(config: Config): ArcDuelsMenuLayouts {
+        internal fun parse(config: Config): ArcDuelsMenuLayouts {
             val catalog = MenuLayoutParser.require(config, "menus.layouts", CONTRACTS)
             catalog.layouts.values.forEach { layout ->
                 val grid = layout.region(GRID)

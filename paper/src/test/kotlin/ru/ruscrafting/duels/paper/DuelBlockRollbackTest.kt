@@ -5,12 +5,15 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import org.bukkit.Bukkit
+import org.bukkit.Chunk
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.WorldCreator
 import org.bukkit.block.BlockState
 import org.bukkit.structure.Structure
 import org.bukkit.structure.StructureManager
 import org.bukkit.util.BlockVector
+import org.mockbukkit.mockbukkit.world.WorldMock
 import ru.arc.core.BoundedAsyncExecutor
 import ru.arc.core.BudgetedTaskQueue
 import ru.arc.core.LifecycleTaskScope
@@ -87,8 +90,27 @@ class DuelBlockRollbackTest : StringSpec({
     "accepted before-images survive cancelled native cleanup and replay before recovery becomes available" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.createSimplePlugin("DuelRollbackTest")
-            val world = paper.addSimpleWorld("rollback")
-            world.getChunkAt(0, 0)
+            var chunkLoad: CompletableFuture<Chunk>? = null
+            var requested = CompletableFuture<Unit>()
+            var loadChecks = 0
+            var requests = 0
+            val world = object : WorldMock(WorldCreator("rollback")) {
+                override fun isChunkLoaded(x: Int, z: Int): Boolean {
+                    if (chunkLoad == null) return super.isChunkLoaded(x, z)
+                    check(Bukkit.isPrimaryThread())
+                    loadChecks++
+                    return false
+                }
+
+                override fun getChunkAtAsync(x: Int, z: Int, gen: Boolean, urgent: Boolean): CompletableFuture<Chunk> {
+                    check(Bukkit.isPrimaryThread() && gen)
+                    requests++
+                    requested.complete(Unit)
+                    return checkNotNull(chunkLoad)
+                }
+            }
+            paper.server.addWorld(world)
+            val chunk = world.getChunkAt(0, 0)
             val scheduler = TestTaskScheduler()
             val scope = LifecycleTaskScope(scheduler)
             val queue = BudgetedTaskQueue(scope, maximumSteps = 2, nanoTime = { 0 })
@@ -146,6 +168,12 @@ class DuelBlockRollbackTest : StringSpec({
                 val cleanup = rollback.restore(match, originals)
                 scheduler.tick()
                 (applied.get() in 1..2) shouldBe true
+                val appliedBeforeWait = applied.get()
+                chunkLoad = CompletableFuture()
+                scheduler.tick(8)
+                loadChecks shouldBe 1
+                requests shouldBe 1
+                applied.get() shouldBe appliedBeforeWait
                 cleanup.isDone shouldBe false
                 queue.close()
                 cleanup.isCompletedExceptionally shouldBe true
@@ -158,9 +186,36 @@ class DuelBlockRollbackTest : StringSpec({
                 val nextWorker = BoundedAsyncExecutor("duel-rollback-replay-test", 1, 32)
                 val restarted = DuelBlockRollback(plugin, nextScope, nextQueue, nextWorker, structures)
                 try {
+                    val replayLoad = CompletableFuture<Chunk>()
+                    chunkLoad = replayLoad
+                    requested = CompletableFuture()
                     val recovery = restarted.recover()
                     restarted.available shouldBe false
-                    advanceUntil(scheduler, recovery)
+                    advanceUntil(scheduler, requested)
+                    scheduler.tick(8)
+                    loadChecks shouldBe 2
+                    requests shouldBe 2
+                    replayed.get() shouldBe 0
+                    Files.list(directory).use { it.count() } shouldBe 5
+                    CompletableFuture.runAsync { replayLoad.complete(chunk) }.get(5, TimeUnit.SECONDS)
+                    // The chunk was evicted before the budgeted step could use it.
+                    val failure = recovery.handle { _, error -> generateSequence(error) { it.cause }.lastOrNull()?.message }
+                    advanceUntil(scheduler, failure)
+                    failure.join() shouldBe "Duel rollback chunk (0, 0) is unavailable"
+                    requests shouldBe 2
+                    replayed.get() shouldBe 0
+                    restarted.available shouldBe false
+                    Files.list(directory).use { it.count() } shouldBe 5
+
+                    val retryLoad = CompletableFuture<Chunk>()
+                    chunkLoad = retryLoad
+                    requested = CompletableFuture()
+                    val retry = restarted.recover()
+                    advanceUntil(scheduler, requested)
+                    requests shouldBe 3
+                    chunkLoad = null
+                    CompletableFuture.runAsync { retryLoad.complete(chunk) }.get(5, TimeUnit.SECONDS)
+                    advanceUntil(scheduler, retry)
                     replayed.get() shouldBe 5
                     restarted.available shouldBe true
                     Files.list(directory).use { it.count() } shouldBe 0

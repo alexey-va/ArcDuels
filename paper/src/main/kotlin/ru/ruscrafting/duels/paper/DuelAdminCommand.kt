@@ -7,6 +7,8 @@ import org.bukkit.attribute.Attribute
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
+import ru.arc.core.LifecycleTaskScope
+import ru.arc.core.whenCompleteSync
 import ru.ruscrafting.duels.domain.ArenaId
 import ru.ruscrafting.duels.domain.DuelObjectiveType
 import ru.ruscrafting.duels.domain.PlayerId
@@ -21,12 +23,13 @@ internal class DuelAdminCommand(
     private val locales: LocaleService? = null,
     private val serverNames: ServerDisplayNames = ServerDisplayNames.load(plugin.config, plugin.logger::warning),
     private val hasReturnOffer: (Player) -> Boolean = { false },
-    private val reloadAction: (() -> Result<ArcDuelsReloadReport>)? = null,
+    private val reloadAction: (() -> CompletableFuture<ArcDuelsReloadReport>)? = null,
     private val configGeneration: () -> Long = { 1L },
     private val startupServerId: ServerId = ServerId(plugin.config.getString("server-id", plugin.server.name)!!),
     private val configurationBusy: () -> Boolean = { false },
     private val multiplayerSessions: MultiplayerSessionManager? = null,
     private val saveAsync: (() -> CompletableFuture<Unit>)? = null,
+    private val maintenanceScope: LifecycleTaskScope? = null,
 ) {
     private val miniMessage = MiniMessage.miniMessage()
     private var saving = false
@@ -34,6 +37,7 @@ internal class DuelAdminCommand(
     fun execute(
         sender: CommandSender,
         args: List<String>,
+        afterReload: (() -> Unit)? = null,
     ) {
         if (!sender.hasPermission(ADMIN_PERMISSION)) {
             sender.sendMessage(message(sender, "admin.no-permission", LocaleService.text("permission", ADMIN_PERMISSION)))
@@ -58,7 +62,7 @@ internal class DuelAdminCommand(
                     ),
                 )
             "recover" -> recover(sender, args)
-            "reload" -> reload(sender)
+            "reload" -> reload(sender, afterReload)
             "arena" -> arena(sender, args.drop(1))
             "debug" -> debug(sender, args.drop(1))
             else -> help(sender)
@@ -274,7 +278,7 @@ internal class DuelAdminCommand(
         }
     }
 
-    private fun reload(sender: CommandSender) {
+    private fun reload(sender: CommandSender, afterReload: (() -> Unit)? = null) {
         val action = reloadAction
         if (action == null) {
             if (!requireIdle(sender)) return
@@ -298,30 +302,34 @@ internal class DuelAdminCommand(
                     ),
                 )
             }
+            if (legacy.isSuccess) afterReload?.invoke()
             return
         }
-        action().onSuccess { reportReload(sender, it) }.onFailure { reportFailure(sender, it) }
+        observeMaintenance(action, { reportFailure(sender, it) }) {
+            reportReload(sender, it)
+            afterReload?.invoke()
+        }
     }
 
     private fun reportReload(sender: CommandSender, report: ArcDuelsReloadReport) {
+        sender.sendMessage(
+            message(
+                sender,
+                "admin.reloaded",
+                LocaleService.text("version", report.generation),
+                LocaleService.text("count", report.arenaCount),
+            ),
+        )
+        if (report.catalogsDeferred) sender.sendMessage(message(sender, "admin.reload-deferred"))
+        if (report.restartRequired.isNotEmpty()) {
             sender.sendMessage(
                 message(
                     sender,
-                    "admin.reloaded",
-                    LocaleService.text("version", report.generation),
-                    LocaleService.text("count", report.arenaCount),
+                    "admin.reload-restart-required",
+                    LocaleService.text("fields", report.restartRequired.joinToString(", ") { it.reportKey }),
                 ),
             )
-            if (report.catalogsDeferred) sender.sendMessage(message(sender, "admin.reload-deferred"))
-            if (report.restartRequired.isNotEmpty()) {
-                sender.sendMessage(
-                    message(
-                        sender,
-                        "admin.reload-restart-required",
-                        LocaleService.text("fields", report.restartRequired.joinToString(", ") { it.reportKey }),
-                    ),
-                )
-            }
+        }
     }
 
     private fun reportFailure(sender: CommandSender, failure: Throwable) {
@@ -330,20 +338,34 @@ internal class DuelAdminCommand(
     }
 
     private fun saveConfiguration(sender: CommandSender, done: () -> Unit) {
-        saving = true
-        val saved = runCatching { saveAsync?.invoke() ?: run { plugin.saveConfig(); CompletableFuture.completedFuture(Unit) } }
-            .getOrElse { CompletableFuture.failedFuture(it) }
-        saved.whenComplete { _, failure -> runSync {
-            saving = false
-            if (failure != null) reportFailure(sender, failure) else done()
-        } }
+        observeMaintenance(
+            { saveAsync?.invoke() ?: run { plugin.saveConfig(); CompletableFuture.completedFuture(Unit) } },
+            { reportFailure(sender, it) },
+        ) { done() }
     }
 
     private fun refreshCatalog(sender: CommandSender, enabled: Boolean,
         onFailure: (Throwable) -> Unit = { reportFailure(sender, it) }, done: (Int) -> Unit) {
         if (!enabled) { done(arenas.size()); return }
-        runCatching { reloadAction?.invoke()?.getOrThrow()?.arenaCount ?: arenas.reload(plugin) }
-            .onSuccess(done).onFailure(onFailure)
+        val action = reloadAction
+        if (action == null) runCatching { arenas.reload(plugin) }.onSuccess(done).onFailure(onFailure)
+        else observeMaintenance(action, onFailure) { done(it.arenaCount) }
+    }
+
+    private fun <T : Any> observeMaintenance(
+        operation: () -> CompletableFuture<T>,
+        onFailure: (Throwable) -> Unit,
+        done: (T) -> Unit,
+    ) {
+        saving = true
+        val future = runCatching(operation).getOrElse { CompletableFuture.failedFuture(it) }
+        fun finish(value: T?, failure: Throwable?) {
+            saving = false
+            if (failure != null) onFailure(failure) else done(requireNotNull(value))
+        }
+        val scope = maintenanceScope
+        if (scope != null) future.whenCompleteSync(scope, action = ::finish)
+        else future.whenComplete { value, failure -> runSync { finish(value, failure) } }
     }
 
     private fun list(sender: CommandSender) {

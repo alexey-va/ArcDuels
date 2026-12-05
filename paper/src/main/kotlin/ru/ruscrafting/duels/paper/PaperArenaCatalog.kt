@@ -461,13 +461,18 @@ class PaperArenaCatalog private constructor(
                 require(ids.map { it.lowercase() }.distinct().size == ids.size) { "Arena ids must be unique after lowercase normalization" }
                 ids
             }.thenCompose { ids ->
-                val iterator = ids.iterator()
-                val entries = linkedMapOf<ArenaId, PaperArena>()
-                queue.submit({ plugin.isEnabled }) {
-                    if (iterator.hasNext()) entries.putAll(parse(plugin, configuration, inspector, listOf(iterator.next())))
-                    !iterator.hasNext()
-                }.thenApply { PaperArenaCatalog(entries.toMap(), localServer, preference) }
-            }.thenCompose { catalog -> catalog.prepareNavigation(queue).thenApply { catalog } }
+                queue.call({ plugin.isEnabled }) {
+                    val iterator = ids.iterator()
+                    val entries = linkedMapOf<ArenaId, PaperArena>()
+                    queue.submit({ plugin.isEnabled }) {
+                        if (iterator.hasNext()) entries.putAll(parse(plugin, configuration, inspector, listOf(iterator.next())))
+                        !iterator.hasNext()
+                    }.thenCompose {
+                        val catalog = PaperArenaCatalog(entries.toMap(), localServer, preference)
+                        catalog.prepareNavigation(queue).thenApply { catalog }
+                    }
+                }.thenCompose { it }
+            }
         }
 
         fun load(plugin: JavaPlugin): PaperArenaCatalog =

@@ -2,11 +2,11 @@ package ru.ruscrafting.duels.paper
 
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.plugin.java.JavaPlugin
+import ru.arc.config.ConfigFileSnapshot
 import ru.arc.paper.menu.PaperMenuConfiguration
 import ru.ruscrafting.duels.domain.ChallengeRegistry
 import java.io.File
 import java.io.InputStreamReader
-import java.security.MessageDigest
 import ru.arc.core.BoundedAsyncExecutor
 import ru.arc.core.BudgetedTaskQueue
 import ru.arc.core.LifecycleTaskScope
@@ -108,7 +108,7 @@ internal class ArcDuelsConfigReloader(
                         ),
                     serverNames = ServerDisplayNames.load(configuration, plugin.logger::warning),
                     guiItems = GuiItemCatalog.load(configuration),
-                    menus = ArcDuelsMenuLayouts.inspect(plugin.dataFolder.toPath()).current(),
+                    menus = ArcDuelsMenuLayouts.parse(sources.config(guiLayoutsFile().toPath())).current(),
                     sourceRevision = sources.revision,
                 )
             // Prove the exact candidate can be copied into Bukkit's live configuration type
@@ -116,7 +116,7 @@ internal class ArcDuelsConfigReloader(
             publishValidatedConfiguration(YamlConfiguration(), configuration)
 
             beforeCommit()
-            require(readSourceRevision() == prepared.sourceRevision) {
+            require(prepared.sourceRevision.firstChanged() == null) {
                 "Configuration sources changed while the candidate was being validated; retry the reload"
             }
             commit(expected.generation, configuration, prepared)
@@ -137,6 +137,7 @@ internal class ArcDuelsConfigReloader(
     fun reloadAsync(worker: BoundedAsyncExecutor, queue: BudgetedTaskQueue, tasks: LifecycleTaskScope): CompletableFuture<ArcDuelsReloadReport> {
         check(plugin.server.isPrimaryThread)
         if (preparing) return CompletableFuture.failedFuture(IllegalStateException("Configuration is already preparing"))
+        val token = tasks.token()
         preparing = true
         val generation = runtime.snapshot().generation
         val result = worker.submit {
@@ -146,14 +147,15 @@ internal class ArcDuelsConfigReloader(
             val bundledLoadouts = requireNotNull(plugin.getResource("loadouts.yml")).use {
                 YamlConfiguration.loadConfiguration(InputStreamReader(it, Charsets.UTF_8))
             }
-            PureReload(sources, configuration,
+            PureReload(sources.revision, configuration,
                 sources.requiredYaml(loadoutsFile(), "ArcDuels loadouts.yml"), bundledLoadouts,
                 LocaleService.loadCandidate(plugin, configuration, localeFiles().mapValues { (language, file) ->
                     sources.requiredYaml(file, "ArcDuels locale $language")
-                }), ArcDuelsMenuLayouts.inspect(plugin.dataFolder.toPath()).current(),
-                ServerDisplayNames.load(configuration, plugin.logger::warning), GuiItemCatalog.load(configuration),
-                sources.firstOptionalYaml(arcRedisSourceFiles(), "ARC Redis configuration"))
-        }.thenCompose { pure -> tasks.callSync {
+                }), ArcDuelsMenuLayouts.parse(sources.config(guiLayoutsFile().toPath())).current(),
+                ServerDisplayNames.load(configuration, plugin.logger::warning),
+                if (configuration.strictBoolean("redis.enabled", false) && configuration.strictBoolean("redis.import-arc-credentials", false))
+                    sources.firstOptionalYaml(arcRedisSourceFiles(), "ARC Redis configuration") else null)
+        }.thenCompose { pure -> tasks.callSync(token) {
             val environment = ArcDuelsRestartOnlySettingsValidator.validateReloadEnvironment(plugin, pure.configuration) {
                 pure.arcRedis
             }
@@ -162,21 +164,22 @@ internal class ArcDuelsConfigReloader(
             val settings = ArcDuelsRuntimeSettingsParser.parse(pure.configuration, environment.effectiveRedis, environment.playerDataProvider)
             publishValidatedConfiguration(YamlConfiguration(), pure.configuration)
             pure to settings
-        } }.thenCompose { (pure, settings) -> tasks.callSync {
+        } }.thenCompose { (pure, settings) -> tasks.callSync(token) {
+            val guiItems = GuiItemCatalog.load(pure.configuration)
             val arenas = PaperArenaCatalog.loadAsync(plugin, pure.configuration, settings.settings.preferredArenaSelection, queue, worker)
             val kits = KitRegistry.loadCandidateAsync(plugin, pure.configuration, pure.loadouts, pure.bundledLoadouts, queue, worker)
             arenas.thenCombine(kits) { arenas, kits -> pure to PreparedReload(settings, arenas, kits, pure.locales,
-                pure.serverNames, pure.guiItems, pure.menus, pure.sources.revision) }
-        }.thenCompose { it } }.thenCompose { (pure, prepared) -> tasks.callSync {
+                pure.serverNames, guiItems, pure.menus, pure.revision) }
+        }.thenCompose { it } }.thenCompose { (pure, prepared) -> tasks.callSync(token) {
             beforeCommit()
             Unit
         }.thenCompose { worker.submit {
-            require(readSourceRevision() == prepared.sourceRevision) { "Configuration sources changed while the candidate was being validated; retry the reload" }
-        } }.thenCompose { tasks.callSync { commit(generation, pure.configuration, prepared) } } }
+            require(prepared.sourceRevision.firstChanged() == null) { "Configuration sources changed while the candidate was being validated; retry the reload" }
+        } }.thenCompose { tasks.callSync(token) { commit(generation, pure.configuration, prepared) } } }
         // The caller may immediately request another reload after acknowledgement.
         // Include reopening admission in that acknowledgement, not a detached callback.
         return result.handle { report, failure -> report to failure }.thenCompose { (report, failure) ->
-            tasks.callSync {
+            tasks.callSync(token) {
                 preparing = false
                 if (failure != null) {
                     DuelLog.warn("config-reload-failed", "version={} error_type={} error={}",
@@ -193,10 +196,10 @@ internal class ArcDuelsConfigReloader(
         val prepared = deferredCatalogs ?: return
         if (preparing || activity().blocksCatalogReplacement) return
         preparing = true
-        worker.submit { readSourceRevision() }.whenCompleteSync(tasks) { revision, failure ->
+        worker.submit { prepared.sourceRevision.firstChanged() == null }.whenCompleteSync(tasks) { current, failure ->
             preparing = false
             if (failure != null || deferredCatalogs !== prepared || activity().blocksCatalogReplacement) return@whenCompleteSync
-            if (revision != prepared.sourceRevision) { reloadAsync(worker, queue, tasks); return@whenCompleteSync }
+            if (current != true) { reloadAsync(worker, queue, tasks); return@whenCompleteSync }
             if (arenas.tryReplaceWith(prepared.arenas) == null) return@whenCompleteSync
             kits.replaceWith(prepared.kits)
             deferredCatalogs = null
@@ -204,9 +207,9 @@ internal class ArcDuelsConfigReloader(
         }
     }
 
-    private data class PureReload(val sources: CapturedSources, val configuration: YamlConfiguration,
+    private data class PureReload(val revision: ConfigFileSnapshot.Revision, val configuration: YamlConfiguration,
         val loadouts: YamlConfiguration, val bundledLoadouts: YamlConfiguration, val locales: LocaleService,
-        val menus: PaperMenuConfiguration, val serverNames: ServerDisplayNames, val guiItems: GuiItemCatalog, val arcRedis: YamlConfiguration?)
+        val menus: PaperMenuConfiguration, val serverNames: ServerDisplayNames, val arcRedis: YamlConfiguration?)
 
     private fun commit(generation: Long, configuration: YamlConfiguration, prepared: PreparedReload): ArcDuelsReloadReport {
         check(plugin.server.isPrimaryThread)
@@ -267,7 +270,7 @@ internal class ArcDuelsConfigReloader(
     fun applyDeferredIfIdle(): Boolean {
         val prepared = deferredCatalogs ?: return false
         if (activity().blocksCatalogReplacement) return false
-        if (readSourceRevision() != prepared.sourceRevision) {
+        if (prepared.sourceRevision.firstChanged() != null) {
             // A direct admin edit or an operator file update supersedes this deferred generation.
             // Revalidate the newest complete candidate, but retain the last validated deferred
             // catalogs if that newer disk state is malformed.
@@ -296,7 +299,7 @@ internal class ArcDuelsConfigReloader(
             }
     }
 
-    private fun loadCandidateConfiguration(sources: CapturedSources): YamlConfiguration {
+    private fun loadCandidateConfiguration(sources: ConfigFileSnapshot): YamlConfiguration {
         val external = sources.requiredYaml(configFile(), "ArcDuels config.yml")
         val bundled =
             requireNotNull(plugin.getResource("config.yml")) { "Missing bundled ArcDuels config.yml" }
@@ -305,17 +308,8 @@ internal class ArcDuelsConfigReloader(
         return external
     }
 
-    private fun readSourceRevision(): SourceRevision =
-        SourceRevision(
-            sourceFiles().associate { file -> file.absolutePath to file.sha256OrMissing() },
-        )
-
-    private fun captureSources(): CapturedSources =
-        CapturedSources(
-            sourceFiles().associate { file ->
-                file.absolutePath to if (file.isFile) file.readBytes() else null
-            },
-        )
+    private fun captureSources(): ConfigFileSnapshot =
+        ConfigFileSnapshot.capture(sourceFiles().associate { it.toPath() to MAX_CONFIG_FILE_BYTES })
 
     private fun sourceFiles(): List<File> =
         listOf(configFile(), loadoutsFile(), guiLayoutsFile()) + localeFiles().values + arcRedisSourceFiles()
@@ -346,55 +340,32 @@ internal class ArcDuelsConfigReloader(
         val serverNames: ServerDisplayNames,
         val guiItems: GuiItemCatalog,
         val menus: PaperMenuConfiguration,
-        val sourceRevision: SourceRevision,
+        val sourceRevision: ConfigFileSnapshot.Revision,
     )
 
     private data class PreparedCatalogs(
         val arenas: PaperArenaCatalog,
         val kits: KitRegistry,
-        val sourceRevision: SourceRevision,
+        val sourceRevision: ConfigFileSnapshot.Revision,
     )
 
-    private data class SourceRevision(val files: Map<String, String>)
-
-    private data class CapturedSources(
-        val files: Map<String, ByteArray?>,
-    ) {
-        val revision =
-            SourceRevision(
-                files.mapValues { (_, bytes) -> bytes?.sha256() ?: "missing" },
-            )
-
-        fun requiredYaml(
-            file: File,
-            label: String,
-        ): YamlConfiguration {
-            val bytes = requireNotNull(files[file.absolutePath]) { "Missing $label" }
-            return parseYaml(bytes)
-        }
-
-        fun firstOptionalYaml(
-            candidates: List<File>,
-            label: String,
-        ): YamlConfiguration? {
-            val bytes = candidates.firstNotNullOfOrNull { file -> files[file.absolutePath] } ?: return null
-            return runCatching { parseYaml(bytes) }
-                .getOrElse { failure -> throw IllegalArgumentException("Invalid $label", failure) }
-        }
-
-        private fun parseYaml(bytes: ByteArray): YamlConfiguration =
-            YamlConfiguration().apply { loadFromString(bytes.toString(Charsets.UTF_8)) }
+    private fun ConfigFileSnapshot.requiredYaml(file: File, label: String): YamlConfiguration {
+        val input = requireNotNull(open(file.toPath())) { "Missing $label" }
+        return YamlConfiguration().apply { input.reader(Charsets.UTF_8).use(::load) }
     }
-}
 
-private fun File.sha256OrMissing(): String {
-    if (!isFile) return "missing"
-    return readBytes().sha256()
-}
+    private fun ConfigFileSnapshot.firstOptionalYaml(candidates: List<File>, label: String): YamlConfiguration? {
+        val input = candidates.firstNotNullOfOrNull { open(it.toPath()) } ?: return null
+        return try {
+            YamlConfiguration().apply { input.reader(Charsets.UTF_8).use(::load) }
+        } catch (failure: Exception) {
+            throw IllegalArgumentException("Invalid $label", failure)
+        }
+    }
 
-private fun ByteArray.sha256(): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(this)
-    return digest.joinToString("") { byte -> "%02x".format(byte) }
+    private companion object {
+        const val MAX_CONFIG_FILE_BYTES = 16 * 1024 * 1024
+    }
 }
 
 /** Bounded operator feedback that cannot echo YAML source lines containing credentials. */

@@ -12,9 +12,11 @@ Paper, MySQL, and Redis:
 | `network-redis` | Network player discovery, challenges, arena routing, events and cache invalidation |
 | `paper` | Commands, inventories, arena runtime and player presentation |
 
-`arc-core` is pinned to immutable public Maven release `2.7.69`; agents can opt
-into a local composite with `-ParcCoreDir=/absolute/path/to/arc-core` while
-developing both repositories. Redis is optional at runtime. MySQL is mandatory for starting matches
+The Paper build pins an immutable public `arc-core` release. Use
+`-ParcCoreDir=/absolute/path/to/arc-core` to develop both repositories as a
+local composite. [Paper build](paper/build.gradle.kts)
+
+Redis is optional at runtime. MySQL is mandatory for starting matches
 because ArcDuels will not mutate a player's inventory or location without a
 committed, checksum-verified recovery snapshot.
 
@@ -23,6 +25,10 @@ bounded Redis codecs and origin/replay handling, Bungee transfer, scoped
 teleports, complete Paper player state, config-driven Paper menus, and the shared MockBukkit test runtime.
 ArcDuels keeps duel state machines and its MySQL schema; it does not fork those
 cross-plugin mechanisms.
+
+The live reload command captures and parses the input files on a worker using
+`ConfigFileSnapshot`. Paper binds native values and applies a validated
+candidate after the worker rechecks its source revision. [Live reload](docs/configuration.md#live-reload)
 
 ## Status
 

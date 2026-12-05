@@ -3,6 +3,7 @@ package ru.ruscrafting.duels.paper
 import com.google.gson.Gson
 import org.bukkit.Bukkit
 import org.bukkit.Material
+import org.bukkit.World
 import org.bukkit.block.Block
 import org.bukkit.block.BlockState
 import org.bukkit.block.structure.Mirror
@@ -69,26 +70,20 @@ internal class DuelBlockRollback(
         val result = CompletableFuture<Unit>()
         scope.callSync {
             val remaining = loaded.asReversed().iterator()
+            val chunk = ChunkLoad()
             var current: Loaded? = null
-            var loading: CompletableFuture<*>? = null
             queue.submit({ plugin.isEnabled }) {
                 if (current == null && remaining.hasNext()) current = remaining.next()
                 val image = current
                 if (image == null) true else {
                     val record = image.record
                     val world = requireNotNull(plugin.server.getWorld(record.world)) { "Arena recovery world is unavailable" }
-                    loading?.takeIf { it.isCompletedExceptionally }?.join() // Already complete: propagate failure only.
-                    if (!world.isChunkLoaded(record.x shr 4, record.z shr 4)) {
-                        if (loading == null || loading?.isDone == true) loading = world.getChunkAtAsync(record.x shr 4, record.z shr 4)
-                        false
-                    } else {
-                        if (record.structureVoid) world.getBlockAt(record.x, record.y, record.z).type = Material.STRUCTURE_VOID
-                        else requireNotNull(image.structure).place(org.bukkit.Location(world, record.x.toDouble(), record.y.toDouble(), record.z.toDouble()),
-                            false, StructureRotation.NONE, Mirror.NONE, 0, 1f, Random(0))
-                        current = null
-                        loading = null
-                        !remaining.hasNext()
-                    }
+                    if (!chunk.ready(world, record.x, record.z)) return@submit false
+                    if (record.structureVoid) world.getBlockAt(record.x, record.y, record.z).type = Material.STRUCTURE_VOID
+                    else requireNotNull(image.structure).place(org.bukkit.Location(world, record.x.toDouble(), record.y.toDouble(), record.z.toDouble()),
+                        false, StructureRotation.NONE, Mirror.NONE, 0, 1f, Random(0))
+                    current = null
+                    !remaining.hasNext()
                 }
             }.thenCompose { worker.submit {
                 loaded.forEach { image -> acknowledge(image.record) }
@@ -130,25 +125,18 @@ internal class DuelBlockRollback(
     fun <K> restore(match: MatchId, originals: MutableMap<K, BlockState>): CompletableFuture<Unit> {
         check(Bukkit.isPrimaryThread())
         val remaining = originals.entries.toList().asReversed().iterator()
+        val chunk = ChunkLoad()
         var current: Map.Entry<K, BlockState>? = null
-        var loading: CompletableFuture<*>? = null
         return queue.submit({ plugin.isEnabled }) {
             if (current == null && remaining.hasNext()) current = remaining.next()
             val entry = current
             if (entry == null) true else {
                 val state = entry.value
-                val world = state.world
-                loading?.takeIf { it.isCompletedExceptionally }?.join()
-                if (!world.isChunkLoaded(state.x shr 4, state.z shr 4)) {
-                    if (loading == null || loading?.isDone == true) loading = world.getChunkAtAsync(state.x shr 4, state.z shr 4)
-                    false
-                } else {
-                    check(state.update(true, false)) { "Native duel block rollback was rejected" }
-                    originals.remove(entry.key)
-                    current = null
-                    loading = null
-                    !remaining.hasNext()
-                }
+                if (!chunk.ready(state.world, state.x, state.z)) return@submit false
+                check(state.update(true, false)) { "Native duel block rollback was rejected" }
+                originals.remove(entry.key)
+                current = null
+                !remaining.hasNext()
             }
         }.thenCompose { worker.submit {
             records[match].orEmpty().forEach(::acknowledge)
@@ -158,6 +146,25 @@ internal class DuelBlockRollback(
             pending.entries.removeIf { it.value.match == match }
             Unit
         } }.whenComplete { _, failure -> if (failure != null) fail(failure) }
+    }
+
+    private inner class ChunkLoad {
+        private var pending: CompletableFuture<*>? = null
+
+        fun ready(world: World, blockX: Int, blockZ: Int): Boolean {
+            val x = blockX shr 4
+            val z = blockZ shr 4
+            val previous = pending
+            if (previous == null && world.isChunkLoaded(x, z)) return true
+            val load = previous ?: world.getChunkAtAsync(x, z)
+            if (!queue.await(load)) {
+                pending = load
+                return false
+            }
+            pending = null
+            check(world.isChunkLoaded(x, z)) { "Duel rollback chunk ($x, $z) is unavailable" }
+            return true
+        }
     }
 
     /** Reserved worker finalizer: retry every accepted capture; propagate failure and retain its owner RAM. */

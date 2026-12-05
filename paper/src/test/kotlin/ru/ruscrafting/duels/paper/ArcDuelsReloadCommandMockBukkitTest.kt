@@ -20,10 +20,13 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
             admin.setLocale(java.util.Locale.forLanguageTag("ru-RU"))
 
             admin.performCommand("duel admin reload") shouldBe true
+            plugin.currentConfigGeneration() shouldBe 1L
+            paper.awaitDuelsAdminIdle(plugin)
             plugin.currentConfigGeneration() shouldBe 2L
             admin.drainPlainMessages().single().contains("Конфигурация v2 применена") shouldBe true
 
             admin.performCommand("duel admin arena reload") shouldBe true
+            paper.awaitDuelsAdminIdle(plugin)
             plugin.currentConfigGeneration() shouldBe 3L
             admin.drainPlainMessages().single().contains("Конфигурация v3 применена") shouldBe true
 
@@ -62,6 +65,28 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
             denied.size shouldBe 1
             denied.single().contains("arcduels.admin") shouldBe true
             plugin.currentConfigGeneration() shouldBe 1L
+        }
+    }
+
+    "admin reload button restores the refreshed panel only while its viewer stays" {
+        withReloadCommandPlugin { paper, plugin ->
+            val admin = paper.addReadyDuelsPlayer(plugin, "ReloadMenuAdmin")
+            admin.isOp = true
+            val closedType = admin.openInventory.type
+            admin.performCommand("duel admin") shouldBe true
+            val original = admin.openInventory.topInventory
+            admin.simulateInventoryClick(admin.openInventory, ClickType.LEFT, 33)
+
+            paper.awaitDuelsAdminIdle(plugin)
+            plugin.currentConfigGeneration() shouldBe 2L
+            (admin.openInventory.topInventory === original) shouldBe false
+            (admin.openInventory.topInventory.getItem(33) != null) shouldBe true
+
+            admin.simulateInventoryClick(admin.openInventory, ClickType.LEFT, 33)
+            admin.closeInventory()
+            paper.awaitDuelsAdminIdle(plugin)
+            plugin.currentConfigGeneration() shouldBe 3L
+            admin.openInventory.type shouldBe closedType
         }
     }
 

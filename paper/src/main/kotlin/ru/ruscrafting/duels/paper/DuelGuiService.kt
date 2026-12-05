@@ -14,6 +14,7 @@ import org.bukkit.event.Listener
 import org.bukkit.event.inventory.ClickType
 import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
+import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.inventory.ItemFlag
 import org.bukkit.inventory.ItemStack
@@ -775,9 +776,12 @@ class DuelGuiService internal constructor(
                 11 -> openAdminArenas(player)
                 15 -> openRecoveryPlayers(player)
                 29 -> promptArenaName(player)
-                33 -> {
-                    admin.execute(player, listOf("reload"))
-                    if (player.hasPermission(ADMIN_PERMISSION)) openAdmin(player)
+                33 -> admin.execute(player, listOf("reload")) {
+                    if (!player.isOnline || !player.hasPermission(ADMIN_PERMISSION)) return@execute
+                    val view = player.openInventory.type
+                    val mayRedraw = activeFrames[player.uniqueId] === holder ||
+                        (holder.replacedByReload && (view == InventoryType.CRAFTING || view == InventoryType.CREATIVE))
+                    if (mayRedraw) openAdmin(player)
                 }
             }
             is AdminArenaListHolder -> when (slot) {
@@ -1304,6 +1308,7 @@ class DuelGuiService internal constructor(
         pendingStakes.clear()
         menuLayouts.replace(candidate)
         frameHolders.clear()
+        activeFrames.values.forEach { if (it is AdminMenuHolder) it.replacedByReload = true }
         activeFrames.clear()
         if (menuRuntimeDelegate.isInitialized()) menuRuntime.replace(candidate)
     }
@@ -1420,7 +1425,9 @@ class DuelGuiService internal constructor(
             CatalogType.QUEUE -> ArcDuelsMenuScreen.QUEUE
         },
     )
-    private class AdminMenuHolder : MenuHolder(ArcDuelsMenuScreen.ADMIN)
+    private class AdminMenuHolder : MenuHolder(ArcDuelsMenuScreen.ADMIN) {
+        var replacedByReload = false
+    }
     private class AdminArenaListHolder(val page: Int, val hasPrevious: Boolean, val hasNext: Boolean) : MenuHolder(ArcDuelsMenuScreen.ADMIN_ARENAS) { val arenas = mutableMapOf<Int, String>() }
     private class AdminArenaHolder(val arenaId: String) : MenuHolder(ArcDuelsMenuScreen.ADMIN_ARENA)
     private class AdminArenaObjectivesHolder(val arenaId: String) : MenuHolder(ArcDuelsMenuScreen.ADMIN_OBJECTIVES) { val objectives = mutableMapOf<Int, DuelObjectiveType>() }
