@@ -95,6 +95,24 @@ class MultiplayerMatchTest :
             val objective = MultiplayerScoreObjective(DuelObjectiveType.KING_OF_THE_HILL, 5, 1)
             objective.evaluate(
                 match,
+                MultiplayerObjectiveFrame(99, setOf(players[0]), mapOf(players[0] to 40L, players[2] to 59L)),
+            ) shouldBe MultiplayerObjectiveDecision.Continue
+            objective.evaluate(
+                match,
+                MultiplayerObjectiveFrame(100, setOf(players[0], players[1]), mapOf(players[0] to 40L, players[1] to 60L)),
+            ) shouldBe MultiplayerObjectiveDecision.Continue
+            objective.evaluate(
+                match,
+                MultiplayerObjectiveFrame(100, emptySet(), mapOf(players[0] to 100L)),
+            ) shouldBe MultiplayerObjectiveDecision.Continue
+            shouldThrow<IllegalArgumentException> {
+                objective.evaluate(match, MultiplayerObjectiveFrame(1, emptySet(), mapOf(player(5) to 1L)))
+            }
+            shouldThrow<IllegalArgumentException> {
+                objective.evaluate(match, MultiplayerObjectiveFrame(1, setOf(player(5))))
+            }
+            objective.evaluate(
+                match,
                 MultiplayerObjectiveFrame(100, setOf(players[0], players[2]), mapOf(players[0] to 40L, players[2] to 60L)),
             ) shouldBe MultiplayerObjectiveDecision.Complete(setOf(players[0], players[2]), 1)
         }

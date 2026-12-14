@@ -579,6 +579,10 @@ internal class MultiplayerSessionManager(
 
     private fun startObjectiveLoop(session: Session) {
         session.objectiveTask?.cancel()
+        val rules = session.match.roster.rules
+        val hillObjective = if (rules.objective == DuelObjectiveType.KING_OF_THE_HILL) {
+            MultiplayerScoreObjective(rules.objective, rules.modifiers.kingOfTheHillCaptureSeconds, 1)
+        } else null
         session.objectiveTask = tasks.runTimer(1L, 1L) {
             if (sessions[session.match.id] !== session || session.match.state != MultiplayerMatchState.ACTIVE) {
                 session.objectiveTask?.cancel()
@@ -586,24 +590,27 @@ internal class MultiplayerSessionManager(
             }
             session.objectiveTicks++
             val arena = arenas.get(session.match.arenaId)
-            participants(session).forEach { player ->
+            val before = session.match
+            val players = participants(session)
+            players.forEach { player ->
                 if (PlayerId(player.uniqueId) in session.match.activePlayers && !arena.bounds.contains(player.location)) {
                     eliminate(player, MatchEndReason.FORFEIT)
                 }
             }
-            if (session.match.state != MultiplayerMatchState.ACTIVE) return@runTimer
-            if (session.match.roster.rules.objective != DuelObjectiveType.KING_OF_THE_HILL) return@runTimer
+            if (session.match.state != MultiplayerMatchState.ACTIVE || hillObjective == null) return@runTimer
             val hill = arena.hill ?: return@runTimer
-            val contenders = participants(session).filter { it.gameMode != GameMode.SPECTATOR && hill.contains(it.location) }
-                .mapTo(linkedSetOf()) { PlayerId(it.uniqueId) }
+            // Elimination can run synchronous callbacks, so reacquire participants on changed ticks.
+            val current = if (session.match === before) players else participants(session)
+            val contenders = current.mapNotNullTo(linkedSetOf()) {
+                if (it.gameMode != GameMode.SPECTATOR && hill.contains(it.location)) PlayerId(it.uniqueId) else null
+            }
             val progress = session.hillCapture.tick(
                 contenders,
                 sideOf = { id -> session.match.roster.participant(id).team?.toString() ?: id.value.toString() },
                 elapsedTicks = 1L,
             )
-            if (session.objectiveTicks % 20L == 0L) showHillProgress(session, contenders, progress)
-            when (val decision = MultiplayerScoreObjective(DuelObjectiveType.KING_OF_THE_HILL, session.match.roster.rules.modifiers.kingOfTheHillCaptureSeconds, 1)
-                .evaluate(session.match, MultiplayerObjectiveFrame(session.objectiveTicks, contenders, progress))) {
+            if (session.objectiveTicks % 20L == 0L) showHillProgress(session, progress)
+            when (val decision = hillObjective.evaluate(session.match, MultiplayerObjectiveFrame(session.objectiveTicks, contenders, progress))) {
                 MultiplayerObjectiveDecision.Continue -> Unit
                 is MultiplayerObjectiveDecision.Complete -> completeObjective(session, decision)
             }
@@ -617,15 +624,24 @@ internal class MultiplayerSessionManager(
         } ?: player
     }
 
-    private fun showHillProgress(session: Session, contenders: Set<PlayerId>, progress: Map<PlayerId, Long>) {
-        val target = session.match.roster.rules.modifiers.kingOfTheHillCaptureSeconds
-        session.match.roster.playerIds.mapNotNull { Bukkit.getPlayer(it.value)?.takeIf(Player::isOnline) }.forEach { player ->
-            val own = (progress[representative(session.match, PlayerId(player.uniqueId))] ?: 0L) / 20L
+    private fun showHillProgress(session: Session, progress: Map<PlayerId, Long>) {
+        val roster = session.match.roster
+        val target = roster.rules.modifiers.kingOfTheHillCaptureSeconds
+        // The first holder owns the hill accumulator, even when a teammate takes over.
+        val teamTicks = roster.rules.layout.teamCount?.let { LongArray(it + 1) }
+        if (teamTicks != null) {
+            for ((holder, ticks) in progress) {
+                teamTicks[requireNotNull(roster.participant(holder).team)] += ticks
+            }
+        }
+        roster.playerIds.mapNotNull { Bukkit.getPlayer(it.value)?.takeIf(Player::isOnline) }.forEach { player ->
+            val id = PlayerId(player.uniqueId)
+            val ticks = if (teamTicks == null) progress[id] ?: 0L else teamTicks[requireNotNull(roster.participant(id).team)]
             audience.sendActionBar(player, locales.component(
                 player,
                 "multiplayer.objective-progress",
                 LocaleService.component("objective", locales.component(player, objectiveLocaleKey(DuelObjectiveType.KING_OF_THE_HILL))),
-                LocaleService.text("own", own),
+                LocaleService.text("own", ticks / 20L),
                 LocaleService.text("target", target),
                 LocaleService.component("unit", locales.component(player, "multiplayer.progress-seconds")),
             ))
@@ -994,9 +1010,9 @@ internal class MultiplayerSessionManager(
     }
 
     private fun participants(session: Session): List<Player> =
-        session.match.roster.playerIds
-            .filter { playerId -> byPlayer[playerId.value] == session.match.id }
-            .mapNotNull { playerId -> Bukkit.getPlayer(playerId.value) }
+        session.match.roster.playerIds.mapNotNull { playerId ->
+            if (byPlayer[playerId.value] == session.match.id) Bukkit.getPlayer(playerId.value) else null
+        }
 
     private fun captureRuntimePolicy(): RuntimePolicy {
         val settings = runtimeSettings()

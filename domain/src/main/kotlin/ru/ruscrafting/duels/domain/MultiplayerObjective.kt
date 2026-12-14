@@ -39,13 +39,23 @@ class MultiplayerScoreObjective(
         match: MultiplayerMatch,
         frame: MultiplayerObjectiveFrame,
     ): MultiplayerObjectiveDecision {
-        require((frame.contenders + frame.progress.keys).all(match.roster.playerIds::contains)) {
+        require(match.roster.playerIds.containsAll(frame.contenders) && match.roster.playerIds.containsAll(frame.progress.keys)) {
             "Objective frame contains an outsider"
         }
         // Progress belongs to the side, not to the particular player currently holding
         // the side's accumulator. A teammate may take over after that player is eliminated.
         val scores = frame.progress
         val threshold = if (objective == DuelObjectiveType.KING_OF_THE_HILL) captureSeconds.toLong() * 20L else targetScore.toLong()
+        if (objective == DuelObjectiveType.KING_OF_THE_HILL && frame.contenders.isEmpty()) {
+            return MultiplayerObjectiveDecision.Continue
+        }
+        // Scores are non-negative. No side can win until the combined score reaches the target.
+        var remaining = threshold
+        for (score in scores.values) {
+            remaining -= score
+            if (remaining <= 0L) break
+        }
+        if (remaining > 0L) return MultiplayerObjectiveDecision.Continue
         val completed = scoresBySide(match.roster, scores, frame.contenders)
             .filterValues { it >= threshold }
             .toList()

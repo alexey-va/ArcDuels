@@ -10,13 +10,14 @@ internal class MultiplayerHillCaptureTracker {
     @Synchronized
     fun tick(contenders: Set<PlayerId>, sideOf: (PlayerId) -> String, elapsedTicks: Long): Map<PlayerId, Long> {
         require(elapsedTicks > 0) { "Objective tick duration must be positive" }
-        val sides = contenders.groupBy(sideOf)
-        if (sides.size == 1 && sides.isNotEmpty()) {
-            val sidePlayers = sides.values.single()
-            val side = sides.keys.single()
-            val key = sideOwners.getOrPut(side) { sidePlayers.minBy { it.value } }
-            progress.merge(key, elapsedTicks, Long::plus)
+        val players = contenders.iterator()
+        if (!players.hasNext()) return progress.toMap()
+        val side = sideOf(players.next())
+        while (players.hasNext()) {
+            if (sideOf(players.next()) != side) return progress.toMap()
         }
+        val key = sideOwners.getOrPut(side) { contenders.minBy { it.value } }
+        progress.merge(key, elapsedTicks, Long::plus)
         return progress.toMap()
     }
 
