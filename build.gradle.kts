@@ -9,7 +9,7 @@ plugins {
 
 allprojects {
     group = "ru.ruscrafting.duels"
-    version = "0.12.4"
+    version = "0.12.5"
 }
 
 subprojects {

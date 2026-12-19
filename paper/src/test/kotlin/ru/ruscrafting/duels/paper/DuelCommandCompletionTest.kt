@@ -6,7 +6,9 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.bukkit.command.Command
+import org.bukkit.command.BlockCommandSender
 import org.bukkit.command.CommandSender
+import org.bukkit.command.RemoteConsoleCommandSender
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
@@ -44,6 +46,7 @@ class DuelCommandCompletionTest : StringSpec({
         val playerId = UUID.randomUUID()
         val player = mockk<Player>(relaxed = true)
         every { player.uniqueId } returns playerId
+        every { player.isOnline } returns true
         every { player.hasPermission("arcduels.use") } returns true
         val targets = mockk<DuelTargetDirectory> {
             every { players() } returns listOf(
@@ -66,10 +69,43 @@ class DuelCommandCompletionTest : StringSpec({
         handler.onTabComplete(player, command, "duel", arrayOf("")) shouldBe emptyList()
     }
 
+    "neither root nor legacy diagnostics can reach a target, arena or runtime from an untrusted source" {
+        val plugin = mockk<JavaPlugin>()
+        val admin = DuelAdminCommand(plugin, mockk(), mockk(), serverNames = mockk(), startupServerId = ServerId("local"))
+        val targets = mockk<DuelTargetDirectory>()
+        val handler = DuelCommand(mockk(), mockk(), admin, targets)
+        val command = mockk<Command>()
+        val sources = listOf<CommandSender>(
+            mockk<Player>(relaxed = true) { every { isOnline } returns true },
+            mockk<RemoteConsoleCommandSender>(relaxed = true),
+            mockk<BlockCommandSender>(relaxed = true),
+            mockk<CommandSender>(relaxed = true),
+        )
+        for (sender in sources) {
+            every { sender.hasPermission(any<String>()) } returns true
+            every { sender.name } returns "CONSOLE"
+            for (root in listOf("duels", "дуэль", "arcduels:duel")) {
+                for (prefix in listOf(listOf("DeBuG"), listOf("AdMiN", "DeBuG"))) {
+                    handler.onCommand(sender, command, root, (prefix + "server").toTypedArray()) shouldBe true
+                    handler.onCommand(sender, command, root, (prefix + listOf("player", "Other")).toTypedArray()) shouldBe true
+                    handler.onTabComplete(sender, command, root, (prefix + "").toTypedArray()) shouldBe emptyList()
+                    handler.onTabComplete(sender, command, root, (prefix + listOf("player", "")).toTypedArray()) shouldBe emptyList()
+                }
+            }
+            if (sender !is Player) {
+                handler.onCommand(sender, command, "duel", arrayOf("admin", "qa", "server")) shouldBe true
+                handler.onTabComplete(sender, command, "duel", arrayOf("admin", "")) shouldBe emptyList()
+            }
+            verify(exactly = 0) { sender.server }
+        }
+        verify(exactly = 0) { targets.find(any<String>()) }
+    }
+
     "unknown admin arena operations do not receive arena ids or default player names" {
         val config = YamlConfiguration().apply { set("arenas.alpha.enabled", false) }
         val plugin = mockk<JavaPlugin> { every { this@mockk.config } returns config }
-        val sender = mockk<CommandSender>(relaxed = true)
+        val sender = mockk<Player>(relaxed = true)
+        every { sender.isOnline } returns true
         every { sender.hasPermission("arcduels.admin") } returns true
         val admin = DuelAdminCommand(plugin, mockk(), mockk(), serverNames = mockk(), startupServerId = ServerId("local"))
         admin.complete(sender, listOf("arena", "unknown", "")) shouldBe emptyList()

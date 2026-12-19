@@ -329,7 +329,7 @@ private class ArenaStatusCodec(
                 arenas = requireNotNull(arenas).map(WireArena::toAdvertisement),
                 kitFingerprints =
                     requireNotNull(kitFingerprints).associate { advertised ->
-                        KitId(advertised.kitId) to requireKitCatalogFingerprint(advertised.fingerprint)
+                        KitId(advertised.kitId) to advertised.fingerprint
                     },
                 queuedPairs = queuedPairs,
             )

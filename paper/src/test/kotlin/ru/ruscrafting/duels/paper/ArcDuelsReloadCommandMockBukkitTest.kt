@@ -90,6 +90,43 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
         }
     }
 
+    "only local console sees diagnostics on aliases while admin retains the panel and console gets actions" {
+        withReloadCommandPlugin { paper, plugin ->
+            val console = paper.server.consoleSender
+            val plain = PlainTextComponentSerializer.plainText()
+            val command = requireNotNull(plugin.getCommand("duel"))
+            while (console.nextComponentMessage() != null) Unit
+            command.execute(console, "duel", arrayOf("admin")) shouldBe true
+            plain.serialize(requireNotNull(console.nextComponentMessage())).contains("ArcDuels") shouldBe true
+            plain.serialize(requireNotNull(console.nextComponentMessage())).contains("/duel admin arena list") shouldBe true
+            command.tabComplete(console, "duel", arrayOf("de")) shouldBe listOf("debug")
+            command.tabComplete(console, "duel", arrayOf("debug", "")) shouldBe listOf("arena", "player", "server")
+            paper.server.dispatchCommand(console, "duels DeBuG") shouldBe true
+            val snapshot = plain.serialize(requireNotNull(console.nextComponentMessage()))
+            for (field in listOf("ARCDUELS_DEBUG kind=server", "version=", "queue=0", "recoveries=0", "ready=true",
+                "redis=disabled", "rollback_ready=true", "multiplayer=0", "catalogs_deferred=false")) {
+                snapshot.contains(field) shouldBe true
+            }
+            val player = paper.addReadyDuelsPlayer(plugin, "RoutingAdmin")
+            for (op in listOf(false, true)) {
+                player.isOp = op
+                player.drainPlainMessages()
+                command.tabComplete(player, "duels", arrayOf("de")) shouldBe listOf("deny")
+                command.tabComplete(player, "дуэль", arrayOf("admin", "de")) shouldBe emptyList()
+                player.performCommand("duel DEBUG") shouldBe true
+                player.performCommand("duel admin Debug player") shouldBe true
+                player.performCommand("duel admin help") shouldBe true
+                val output = player.drainPlainMessages()
+                output.isNotEmpty() shouldBe true
+                output.none { it.contains("debug", true) } shouldBe true
+                player.performCommand("duel admin qa server") shouldBe true
+                player.drainPlainMessages().single().startsWith("ARCDUELS_QA kind=server") shouldBe op
+            }
+            player.performCommand("duel admin") shouldBe true
+            (player.openInventory.topInventory.getItem(13) != null) shouldBe true
+        }
+    }
+
     "restart-only server id never leaks into active admin status debug or GUI" {
         withReloadCommandPlugin { paper, plugin ->
             val admin = paper.addReadyDuelsPlayer(plugin, "StartupIdAdmin")
@@ -110,8 +147,10 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
             status.contains("Startup node") shouldBe true
             status.contains("Candidate node") shouldBe false
 
-            admin.performCommand("duel admin debug server") shouldBe true
-            val debug = admin.drainPlainMessages().single()
+            val console = paper.server.consoleSender
+            while (console.nextComponentMessage() != null) Unit
+            paper.server.dispatchCommand(console, "duel admin debug server") shouldBe true
+            val debug = PlainTextComponentSerializer.plainText().serialize(requireNotNull(console.nextComponentMessage()))
             debug.contains("server=duels-1") shouldBe true
             debug.contains("duels-next") shouldBe false
 

@@ -535,11 +535,16 @@ administrator chat prompts; a prompt already open keeps its original deadline.
 - `/duel top` — open the global leaderboard.
 - `/duel history` — open personal match history and head-to-head records;
 - `/duel rematch [match-id]` — request the latest or selected exact rematch;
+- `/duels admin` — arena management menu in game, status and common actions in the local console;
 - `/duels admin status` — active arenas and FIFO waiters;
-- `/duels admin debug server` — stable machine-readable runtime counts;
-- `/duels admin debug player [online-player]` — match phase, arena boundary,
+- `/duels admin qa server|player [online-player]|arena <id>` — in-game admin bot checks
+  (`ARCDUELS_QA`). Server checks return only the four counters from admin status.
+  Player checks omit names and UUIDs. Technical diagnostics (`ARCDUELS_DEBUG`)
+  require the local console, including the legacy `/duels admin debug` alias;
+- `/duels debug [server]` — stable machine-readable runtime counts;
+- `/duels debug player <online-player>` — match phase, arena boundary,
   recovery/return state, effective health and the kit-health cap;
-- `/duels admin debug arena <id>` — loaded/reserved state, post-match action,
+- `/duels debug arena <id>` — loaded/reserved state, post-match action,
   compatible rules and exact bounds;
 - `/duels admin recover <online-player>` — claim an exact pending recovery, or
   replay the newest claimed snapshot as an administrator.

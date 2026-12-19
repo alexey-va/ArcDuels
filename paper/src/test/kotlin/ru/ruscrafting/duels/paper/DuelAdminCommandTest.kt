@@ -101,7 +101,7 @@ class DuelAdminCommandTest : StringSpec({
         plugin.config.set("arenas.busy_gate", null)
     }
 
-    "admin debug commands expose stable read-only server player and arena state for QA bots" {
+    "admin QA bots get activity and match checks without the technical snapshot or identity fields" {
         val world = server.addSimpleWorld("debug-world")
         val player = paper.addReadyDuelsPlayer(plugin, "QaBot")
         player.isOp = true
@@ -109,6 +109,7 @@ class DuelAdminCommandTest : StringSpec({
         val catalog = mockk<PaperArenaCatalog>()
         val sessions = mockk<DuelSessionManager>()
         every { catalog.size() } returns 1
+        every { catalog.queueDepth() } returns 0
         every { catalog.isReserved(any()) } returns false
         every { catalog.get(any()) } throws IllegalStateException("disabled")
         every { sessions.activeArenaCount() } returns 0
@@ -126,23 +127,23 @@ class DuelAdminCommandTest : StringSpec({
         val admin = DuelAdminCommand(plugin, catalog, sessions, hasReturnOffer = { true })
         val plain = PlainTextComponentSerializer.plainText()
 
-        admin.execute(player, listOf("debug", "server"))
+        admin.execute(player, listOf("qa", "server"))
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=server version=${plugin.pluginMeta.version} server=duels-1 arenas=1 active=0 queue=0 recoveries=0"
+            "ARCDUELS_QA kind=server arenas=1 active=0 queue=0 recoveries=0"
 
-        admin.execute(player, listOf("debug", "player"))
+        admin.execute(player, listOf("qa", "player"))
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=player name=QaBot uuid=${player.uniqueId} preparing=false locked=false post_match=true pending_recovery=false return_offer=true"
+            "ARCDUELS_QA kind=player preparing=false locked=false post_match=true pending_recovery=false return_offer=true"
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=match player=QaBot match=none"
+            "ARCDUELS_QA kind=match match=none"
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=health player=QaBot health=20.000 max=20.000 absorption=0.000 kit_cap=false"
+            "ARCDUELS_QA kind=health health=20.000 max=20.000 absorption=0.000 kit_cap=false"
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=position player=QaBot world=debug-world x=1.250 y=70.000 z=-2.500 in_bounds=true boundary_distance=n/a"
+            "ARCDUELS_QA kind=position world=debug-world x=1.250 y=70.000 z=-2.500 in_bounds=true boundary_distance=n/a"
 
-        admin.execute(player, listOf("debug", "arena", "debug"))
+        admin.execute(player, listOf("qa", "arena", "debug"))
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=arena id=debug enabled=false loaded=false reserved=false post_match=LOCAL_LOBBY lobby=false"
+            "ARCDUELS_QA kind=arena id=debug enabled=false loaded=false reserved=false post_match=LOCAL_LOBBY lobby=false"
 
         val match =
             DuelMatch.reserve(
@@ -158,15 +159,15 @@ class DuelAdminCommandTest : StringSpec({
         every { sessions.isKitHealthCapApplied(player) } returns true
         every { sessions.boundaryDistance(player, any()) } returns 4.25
         every { sessions.isInsideArena(player, any()) } returns true
-        admin.execute(player, listOf("debug", "player", "QaBot"))
+        admin.execute(player, listOf("qa", "player", "QaBot"))
         requireNotNull(player.nextComponentMessage())
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=match player=QaBot match=${match.id.value} arena=debug state=ACTIVE mode=KIT objective=ELIMINATION score=0:0 best_of=1 modified_blocks=2"
+            "ARCDUELS_QA kind=match match=${match.id.value} arena=debug state=ACTIVE mode=KIT objective=ELIMINATION score=0:0 best_of=1 modified_blocks=2"
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=health player=QaBot health=20.000 max=20.000 absorption=0.000 kit_cap=true"
+            "ARCDUELS_QA kind=health health=20.000 max=20.000 absorption=0.000 kit_cap=true"
         plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-            "ARCDUELS_DEBUG kind=position player=QaBot world=debug-world x=1.250 y=70.000 z=-2.500 in_bounds=true boundary_distance=4.250"
+            "ARCDUELS_QA kind=position world=debug-world x=1.250 y=70.000 z=-2.500 in_bounds=true boundary_distance=4.250"
 
-        admin.complete(player, listOf("debug", "")) shouldBe listOf("arena", "player", "server")
+        admin.complete(player, listOf("qa", "")) shouldBe listOf("arena", "player", "server")
     }
 })

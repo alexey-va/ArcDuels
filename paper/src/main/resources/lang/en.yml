@@ -616,6 +616,10 @@ network:
 
 admin:
   no-permission: '<red>Missing permission <permission>.</red>'
+  unavailable: '<red>Command unavailable.</red>'
+  actions: |-
+    <white>/duel admin arena list</white> <gray>— List arenas</gray>
+    <white>/duel admin recover (player)</white> <gray>— Restore a player’s items</gray>
   status: |-
     <#fff4d6>ArcDuels status</#fff4d6>
     <#9aa7b5>Server:</#9aa7b5> <server>
@@ -679,7 +683,6 @@ admin:
     - '<white>/duels admin reload</white>'
     - '<white>/duels admin arena list|info (id)|reload</white> <gray>— reload remains a compatibility alias</gray>'
     - '<white>/duels admin status</white>'
-    - '<white>/duels admin debug server|player [player]|arena (id)</white>'
     - '<white>/duels admin recover (online-player)</white>'
 
 help:

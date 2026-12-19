@@ -319,6 +319,9 @@ class PaperArenaCatalog private constructor(
 
     fun queueSize(): Int = synchronized(lock) { waiting.count { !it.future.isDone } }
 
+    /** Physical queue depth for constant-time operator snapshots, including any cancellation in progress. */
+    internal fun queueDepth(): Int = synchronized(lock) { waiting.size }
+
     fun reservedCount(): Int = synchronized(lock) { reserved.size }
 
     fun isReserved(id: ArenaId): Boolean = synchronized(lock) { id in reserved }

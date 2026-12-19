@@ -321,6 +321,21 @@ class NetworkArenaDirectoryTest : StringSpec({
         directory.close()
     }
 
+    "catalog validation keeps the exact ASCII alphabet and length limits" {
+        requireKitCatalogFingerprint("0123456789abcdef".repeat(4))
+        val prefix = "0".repeat(63)
+        for (suffix in listOf("", "00", "０", "g", "A", "\n")) {
+            shouldThrow<IllegalArgumentException> { requireKitCatalogFingerprint(prefix + suffix) }
+        }
+        val longest = "a0_-".repeat(12)
+        ArenaId(longest).value shouldBe longest
+        KitId(longest).value shouldBe longest
+        for (invalid in listOf("", longest + "a", "Invalid", "кириллица", "a.b")) {
+            shouldThrow<IllegalArgumentException> { ArenaId(invalid) }
+            shouldThrow<IllegalArgumentException> { KitId(invalid) }
+        }
+    }
+
     "routing requires a mode-correct lowercase SHA-256 kit fingerprint" {
         val redis = InMemoryRedis(ServerIdentity { "spawn" })
         val directory = NetworkArenaDirectory(redis, ServerId("spawn"), clock)

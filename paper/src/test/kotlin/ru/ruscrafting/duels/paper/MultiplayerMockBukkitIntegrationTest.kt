@@ -563,7 +563,7 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
         }
     }
 
-    "admin player debug reports the active multiplayer session and its arena state" {
+    "admin player QA reports the active multiplayer session and its arena state" {
         MockBukkitTestRuntime.open().use { paper ->
             failOnUnsupportedMockBukkitOperation {
                 multiplayerHarness(paper, listOf("DebugHost", "DebugAlpha", "DebugBravo")).use { harness ->
@@ -586,16 +586,16 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     val distance = requireNotNull(harness.manager.boundaryDistance(player, player.location))
                     val plain = PlainTextComponentSerializer.plainText()
 
-                    admin.execute(player, listOf("debug", "player", player.name))
+                    admin.execute(player, listOf("qa", "player", player.name))
 
                     plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-                        "ARCDUELS_DEBUG kind=player name=DebugHost uuid=${player.uniqueId} preparing=false locked=true post_match=false pending_recovery=false return_offer=false"
+                        "ARCDUELS_QA kind=player preparing=false locked=true post_match=false pending_recovery=false return_offer=false"
                     plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-                        "ARCDUELS_DEBUG kind=match player=DebugHost match=${match.id.value} arena=example state=ACTIVE type=MULTIPLAYER layout=FREE_FOR_ALL kit_policy=SHARED players=3 active_players=3 team=none kit=classic"
+                        "ARCDUELS_QA kind=match match=${match.id.value} arena=example state=ACTIVE type=MULTIPLAYER layout=FREE_FOR_ALL kit_policy=SHARED players=3 active_players=3 team=none kit=classic"
                     plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-                        "ARCDUELS_DEBUG kind=health player=DebugHost health=20.000 max=20.000 absorption=0.000 kit_cap=true"
+                        "ARCDUELS_QA kind=health health=20.000 max=20.000 absorption=0.000 kit_cap=true"
                     plain.serialize(requireNotNull(player.nextComponentMessage())) shouldBe
-                        "ARCDUELS_DEBUG kind=position player=DebugHost world=world x=${"%.3f".format(Locale.ROOT, player.location.x)} y=${"%.3f".format(Locale.ROOT, player.location.y)} z=${"%.3f".format(Locale.ROOT, player.location.z)} in_bounds=true boundary_distance=${"%.3f".format(Locale.ROOT, distance)}"
+                        "ARCDUELS_QA kind=position world=world x=${"%.3f".format(Locale.ROOT, player.location.x)} y=${"%.3f".format(Locale.ROOT, player.location.y)} z=${"%.3f".format(Locale.ROOT, player.location.z)} in_bounds=true boundary_distance=${"%.3f".format(Locale.ROOT, distance)}"
                 }
             }
         }

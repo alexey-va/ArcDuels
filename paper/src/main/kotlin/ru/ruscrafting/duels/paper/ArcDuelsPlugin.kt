@@ -579,6 +579,22 @@ open class ArcDuelsPlugin : JavaPlugin() {
                         controller.activeAcceptedMatchCount() > 0
                 },
                 multiplayerSessions = multiplayerSessions,
+                runtimeDetails = {
+                    listOf(
+                        "ready" to (isEnabled && readiness.isDone && !readiness.isCompletedExceptionally),
+                        "mysql_durable" to persistence.durable,
+                        "redis" to when {
+                            redis == null -> "disabled"
+                            network.redisReady -> "started"
+                            else -> "unavailable"
+                        },
+                        "rollback_ready" to blockRollback.available,
+                        "player_state" to settings.playerStateMode,
+                        "multiplayer" to multiplayerSessions.activeCount(),
+                        "accepted" to controller.activeAcceptedMatchCount(),
+                        "catalogs_deferred" to reloader.hasDeferredCatalogs(),
+                    )
+                },
             )
         gui =
             DuelGuiService(

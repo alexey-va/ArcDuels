@@ -615,6 +615,10 @@ network:
 
 admin:
   no-permission: '<red>Нет права <permission>.</red>'
+  unavailable: '<red>Команда недоступна.</red>'
+  actions: |-
+    <white>/duel admin arena list</white> <gray>— Список арен</gray>
+    <white>/duel admin recover (игрок)</white> <gray>— Вернуть вещи игроку</gray>
   status: |-
     <#fff4d6>Состояние ArcDuels</#fff4d6>
     <#9aa7b5>Сервер:</#9aa7b5> <server>
@@ -678,7 +682,6 @@ admin:
     - '<white>/duels admin reload</white>'
     - '<white>/duels admin arena list|info (id)|reload</white> <gray>— reload оставлен как совместимый алиас</gray>'
     - '<white>/duels admin status</white>'
-    - '<white>/duels admin debug server|player [игрок]|arena (id)</white>'
     - '<white>/duels admin recover (онлайн-игрок)</white>'
 
 help:

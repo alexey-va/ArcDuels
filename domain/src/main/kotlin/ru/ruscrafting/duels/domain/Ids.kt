@@ -27,10 +27,12 @@ value class ChallengeId(val value: UUID) {
     }
 }
 
+private val CATALOG_ID = Regex("[a-z0-9_-]{1,48}")
+
 @JvmInline
 value class ArenaId(val value: String) {
     init {
-        require(value.matches(Regex("[a-z0-9_-]{1,48}"))) { "Unsafe arena id" }
+        require(value.matches(CATALOG_ID)) { "Unsafe arena id" }
     }
 
     override fun toString(): String = value
@@ -39,7 +41,7 @@ value class ArenaId(val value: String) {
 @JvmInline
 value class KitId(val value: String) {
     init {
-        require(value.matches(Regex("[a-z0-9_-]{1,48}"))) { "Unsafe kit id" }
+        require(value.matches(CATALOG_ID)) { "Unsafe kit id" }
     }
 
     override fun toString(): String = value

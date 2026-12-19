@@ -5,6 +5,8 @@ import net.kyori.adventure.text.minimessage.MiniMessage
 import org.bukkit.Location
 import org.bukkit.attribute.Attribute
 import org.bukkit.command.CommandSender
+import org.bukkit.command.ConsoleCommandSender
+import org.bukkit.command.RemoteConsoleCommandSender
 import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
 import ru.arc.core.LifecycleTaskScope
@@ -15,6 +17,11 @@ import ru.ruscrafting.duels.domain.PlayerId
 import ru.ruscrafting.duels.domain.ServerId
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
+
+internal fun CommandSender.isDuelConsole() = this is ConsoleCommandSender && this !is RemoteConsoleCommandSender
+
+private const val ADMIN_PERMISSION = "arcduels.admin"
+internal fun CommandSender.canManageDuels() = isDuelConsole() || (this is Player && isOnline && hasPermission(ADMIN_PERMISSION))
 
 internal class DuelAdminCommand(
     private val plugin: JavaPlugin,
@@ -30,6 +37,7 @@ internal class DuelAdminCommand(
     private val multiplayerSessions: MultiplayerSessionManager? = null,
     private val saveAsync: (() -> CompletableFuture<Unit>)? = null,
     private val maintenanceScope: LifecycleTaskScope? = null,
+    private val runtimeDetails: () -> List<Pair<String, Any?>> = { emptyList() },
 ) {
     private val miniMessage = MiniMessage.miniMessage()
     private var saving = false
@@ -39,14 +47,23 @@ internal class DuelAdminCommand(
         args: List<String>,
         afterReload: (() -> Unit)? = null,
     ) {
-        if (!sender.hasPermission(ADMIN_PERMISSION)) {
+        val action = args.firstOrNull()?.lowercase()
+        if (action == "debug" && !sender.isDuelConsole()) {
+            sender.sendMessage(message(sender, "admin.unavailable"))
+            return
+        }
+        if (!sender.canManageDuels()) {
             sender.sendMessage(message(sender, "admin.no-permission", LocaleService.text("permission", ADMIN_PERMISSION)))
             return
         }
-        if (saving) { sender.sendMessage(message(sender, "admin.busy")); return }
-        when (args.firstOrNull()?.lowercase()) {
-            null, "help" -> help(sender)
-            "status" ->
+        if (action == "debug" || action == "qa" && sender is Player) {
+            inspect(sender, args.drop(1))
+            return
+        }
+        if (saving && action != null && action != "status") { sender.sendMessage(message(sender, "admin.busy")); return }
+        when (action) {
+            "help" -> help(sender)
+            null, "status" -> {
                 sender.sendMessage(
                     message(
                         sender,
@@ -57,14 +74,15 @@ internal class DuelAdminCommand(
                         ),
                         LocaleService.text("arenas", arenas.size()),
                         LocaleService.text("active", sessions.activeArenaCount()),
-                        LocaleService.text("waiting", sessions.queueSize()),
+                        LocaleService.text("waiting", arenas.queueDepth()),
                         LocaleService.text("recoveries", sessions.pendingRecoveryCount()),
                     ),
                 )
+                if (action == null) sender.sendMessage(message(sender, "admin.actions"))
+            }
             "recover" -> recover(sender, args)
             "reload" -> reload(sender, afterReload)
             "arena" -> arena(sender, args.drop(1))
-            "debug" -> debug(sender, args.drop(1))
             else -> help(sender)
         }
     }
@@ -73,12 +91,13 @@ internal class DuelAdminCommand(
         sender: CommandSender,
         args: List<String>,
     ): List<String> {
-        if (!sender.hasPermission(ADMIN_PERMISSION)) return emptyList()
-        if (args.size <= 1) return filter(listOf("arena", "status", "recover", "reload", "debug", "help"), args.lastOrNull().orEmpty())
+        if (!sender.canManageDuels()) return emptyList()
+        val inspection = if (sender.isDuelConsole()) "debug" else "qa"
+        if (args.size <= 1) return filter(listOf("arena", "status", "recover", "reload", inspection, "help"), args.lastOrNull().orEmpty())
         if (args[0].equals("recover", true) && args.size == 2) {
             return filter(sender.server.onlinePlayers.map(Player::getName), args[1])
         }
-        if (args[0].equals("debug", true)) {
+        if (args[0].equals(inspection, true)) {
             if (args.size == 2) return filter(listOf("server", "player", "arena"), args[1])
             if (args.size == 3 && args[1].equals("player", true)) {
                 return filter(sender.server.onlinePlayers.map(Player::getName), args[2])
@@ -439,28 +458,30 @@ internal class DuelAdminCommand(
         }
     }
 
-    private fun debug(
-        sender: CommandSender,
-        args: List<String>,
-    ) {
+    private fun inspect(sender: CommandSender, args: List<String>) {
         when (args.firstOrNull()?.lowercase()) {
-            "server" -> debugServer(sender)
+            null, "server" -> {
+                val counters = arrayOf(
+                    "arenas" to arenas.size(),
+                    "active" to sessions.activeArenaCount(),
+                    "queue" to arenas.queueDepth(),
+                    "recoveries" to sessions.pendingRecoveryCount(),
+                )
+                if (sender is Player) sender.sendDebug("server", *counters)
+                else sender.sendDebug(
+                    "server",
+                    "version" to plugin.pluginMeta.version,
+                    "server" to startupServerId.value,
+                    *counters,
+                    "generation" to configGeneration(),
+                    "saving" to saving,
+                    *runtimeDetails().toTypedArray(),
+                )
+            }
             "player" -> debugPlayer(sender, args.getOrNull(1))
             "arena" -> debugArena(sender, args.getOrNull(1))
             else -> sender.sendDebug("error", "code" to "usage", "expected" to "server|player_[name]|arena_<id>")
         }
-    }
-
-    private fun debugServer(sender: CommandSender) {
-        sender.sendDebug(
-            "server",
-            "version" to plugin.pluginMeta.version,
-            "server" to startupServerId.value,
-            "arenas" to arenas.size(),
-            "active" to sessions.activeArenaCount(),
-            "queue" to sessions.queueSize(),
-            "recoveries" to sessions.pendingRecoveryCount(),
-        )
     }
 
     private fun debugPlayer(
@@ -476,8 +497,6 @@ internal class DuelAdminCommand(
         val multiplayerMatch = multiplayerSessions?.matchFor(player)
         sender.sendDebug(
             "player",
-            "name" to player.name,
-            "uuid" to player.uniqueId,
             "preparing" to sessions.isPreparing(player),
             "locked" to (sessions.isStateLocked(player) || multiplayerSessions?.isLocked(player) == true),
             "post_match" to sessions.isPostMatchWaiting(player),
@@ -487,7 +506,6 @@ internal class DuelAdminCommand(
         if (match != null) {
             sender.sendDebug(
                 "match",
-                "player" to player.name,
                 "match" to match.id.value,
                 "arena" to match.arenaId.value,
                 "state" to match.state,
@@ -501,7 +519,6 @@ internal class DuelAdminCommand(
             val participant = multiplayerMatch.roster.participant(PlayerId(player.uniqueId))
             sender.sendDebug(
                 "match",
-                "player" to player.name,
                 "match" to multiplayerMatch.id.value,
                 "arena" to multiplayerMatch.arenaId.value,
                 "state" to multiplayerMatch.state,
@@ -514,12 +531,11 @@ internal class DuelAdminCommand(
                 "kit" to participant.kitId.value,
             )
         } else {
-            sender.sendDebug("match", "player" to player.name, "match" to "none")
+            sender.sendDebug("match", "match" to "none")
         }
         val maximumHealth = player.getAttribute(Attribute.MAX_HEALTH)?.value
         sender.sendDebug(
             "health",
-            "player" to player.name,
             "health" to formatDecimal(player.health),
             "max" to formatDecimal(maximumHealth),
             "absorption" to formatDecimal(player.absorptionAmount),
@@ -539,7 +555,6 @@ internal class DuelAdminCommand(
             }
         sender.sendDebug(
             "position",
-            "player" to player.name,
             "world" to player.world.name,
             "x" to formatDecimal(player.location.x),
             "y" to formatDecimal(player.location.y),
@@ -595,7 +610,7 @@ internal class DuelAdminCommand(
         kind: String,
         vararg fields: Pair<String, Any?>,
     ) {
-        sendMessage(Component.text(DuelDebugFormatter.line(kind, fields.asList())))
+        sendMessage(Component.text(DuelDebugFormatter.line(kind, fields.asList(), this is Player)))
     }
 
     private fun formatDecimal(value: Double?): String = value?.let { String.format(Locale.ROOT, "%.3f", it) } ?: "n/a"
@@ -705,15 +720,14 @@ internal class DuelAdminCommand(
 
     private companion object {
         const val DEFAULT_ARENA_HALF_SIZE = 100.0
-        const val ADMIN_PERMISSION = "arcduels.admin"
     }
 }
 
 internal object DuelDebugFormatter {
     private val renderer = ru.arc.observability.StructuredDebugLine("ARCDUELS_DEBUG")
 
-    fun line(
-        kind: String,
-        fields: List<Pair<String, Any?>>,
-    ): String = renderer.line(listOf("kind" to kind) + fields)
+    private val qa = ru.arc.observability.StructuredDebugLine("ARCDUELS_QA")
+
+    fun line(kind: String, fields: List<Pair<String, Any?>>, playerQa: Boolean): String =
+        (if (playerQa) qa else renderer).line(listOf("kind" to kind) + fields)
 }

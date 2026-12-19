@@ -27,8 +27,12 @@ class DuelCommand internal constructor(
         label: String,
         args: Array<out String>,
     ): Boolean {
-        if (args.firstOrNull()?.equals("admin", ignoreCase = true) == true) {
-            if (sender is Player && args.size == 1) gui.openAdmin(sender) else admin.execute(sender, args.drop(1))
+        if (args.firstOrNull().equals("debug", true)) {
+            admin.execute(sender, args.toList())
+            return true
+        }
+        if (args.firstOrNull().equals("admin", true)) {
+            if (sender is Player && sender.isOnline && args.size == 1) gui.openAdmin(sender) else admin.execute(sender, args.drop(1))
             return true
         }
         val player = sender as? Player
@@ -94,7 +98,8 @@ class DuelCommand internal constructor(
         alias: String,
         args: Array<out String>,
     ): List<String> {
-        if (!sender.hasPermission("arcduels.use")) return emptyList()
+        if (!sender.isDuelConsole() && !sender.hasPermission("arcduels.use")) return emptyList()
+        if (args.firstOrNull().equals("debug", true)) return admin.complete(sender, args.toList())
         if (args.size > 1 && args[0].equals("admin", ignoreCase = true)) {
             return admin.complete(sender, args.drop(1))
         }
@@ -105,12 +110,13 @@ class DuelCommand internal constructor(
         if (args.size != 1) return emptyList()
         val prefix = args[0].lowercase()
         val commands = if (sender is Player) mutableListOf("accept", "deny", "cancel", "leave", "return", "stats", "top", "history", "rematch") else mutableListOf()
-        if (sender.hasPermission("arcduels.admin")) commands += "admin"
+        if (sender.canManageDuels()) commands += "admin"
+        if (sender.isDuelConsole()) commands += "debug"
         val playerNames = if (sender is Player) {
             (targets?.players()?.filterNot { it.uniqueId == sender.uniqueId }?.map(DuelTarget::name)
                 ?: sender.server.onlinePlayers.filterNot { it.uniqueId == sender.uniqueId }.map(Player::getName))
         } else emptyList()
-        return (commands + playerNames)
+        return (commands + playerNames.filterNot { it.equals("debug", true) || it.equals("admin", true) })
             .distinctBy { it.lowercase() }
             .filter { it.lowercase().startsWith(prefix) }
             .sorted()
