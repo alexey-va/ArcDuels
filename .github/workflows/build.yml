@@ -26,7 +26,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - uses: alexey-va/arc-core/.github/actions/paper-tests@2c31fde13cefe2392953f7af7ea7bca666bb2e87
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@5b2a715242fe3b655801c15826200b0ab3a1b222
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - run: ./gradlew --init-script "$PAPER_TEST_INIT" --no-daemon --build-cache testAll :paper:shadowJar
       - name: Save ArcDuels unit test results
@@ -57,10 +57,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@5b2a715242fe3b655801c15826200b0ab3a1b222
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Verify Docker daemon
         run: docker info
-      - run: ./gradlew :storage-mysql:integrationTest --rerun :network-redis:integrationTest --rerun
+      - run: ./gradlew --init-script "$PAPER_TEST_INIT" :storage-mysql:integrationTest :network-redis:integrationTest
       - name: Save ArcDuels storage test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
