@@ -1,6 +1,6 @@
 # Real Paper match tests
 
-GitHub Actions runs `TEST_TIMEOUT=120000 ./gradlew :paper:plugwrightTest` on
+GitHub Actions runs `TEST_TIMEOUT=120000 bash ../arc-core/.github/actions/paper-e2e/run.sh paper/build/plugwright --shared-client :paper:plugwrightTest` on
 Java 25 with Paper 26.3, Node 22.14.0 and Plugwright 2.0.4. The shared
 `paper-e2e` action pins the server and runtime dependencies. Mineflayer uses
 Minecraft 26.3 protocol 777. A disposable

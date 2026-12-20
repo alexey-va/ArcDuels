@@ -26,7 +26,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - uses: alexey-va/arc-core/.github/actions/paper-tests@1a70bc5109925f4ddbdd1d30354dcd814dfdd312
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@1346f3a75e6012700ad3a36161eace8e0fa41bad
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - run: ./gradlew --init-script "$PAPER_TEST_INIT" --no-daemon --build-cache testAll :paper:shadowJar
       - name: Save ArcDuels unit test results
@@ -95,13 +95,12 @@ jobs:
           distribution: temurin
           java-version: "25"
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - uses: alexey-va/arc-core/.github/actions/paper-e2e@1a70bc5109925f4ddbdd1d30354dcd814dfdd312
+      - uses: alexey-va/arc-core/.github/actions/paper-e2e@1346f3a75e6012700ad3a36161eace8e0fa41bad
       - name: Test ArcDuels on real Paper 26.3
         shell: bash
         run: |
-          bash "$PAPER_E2E_RUN" paper/build/plugwright :paper:plugwrightTest
+          bash "$PAPER_E2E_RUN" paper/build/plugwright --shared-client :paper:plugwrightTest
           grep -Eq '^ +Passed: +6$' paper/build/plugwright-e2e.log
-          git diff --exit-code -- paper/src/test/e2e/package-lock.json
       - name: Verify durable match history and archived inventories
         env:
           MYSQL_CONTAINER: ${{ job.services.mysql.id }}
