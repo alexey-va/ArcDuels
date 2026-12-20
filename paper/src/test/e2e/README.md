@@ -1,7 +1,9 @@
 # Real Paper match tests
 
 GitHub Actions runs `TEST_TIMEOUT=120000 ./gradlew :paper:plugwrightTest` on
-Java 25 with Paper 1.21.11, Node 22.14.0 and Plugwright 2.0.4. A disposable
+Java 25 with Paper 26.3, Node 22.14.0 and Plugwright 2.0.4. The shared
+`paper-e2e` action pins the server and runtime dependencies. Mineflayer uses
+Minecraft 26.3 protocol 777. A disposable
 MySQL 8.4 service uses the synthetic credentials in `fixtures/config.yml`.
 The plugin applies its real migrations and persists both inventories before
 starting a match. Redis is unnecessary for these same-server matches.
@@ -12,13 +14,14 @@ celebration. Three invitation scenarios cover decline, cancellation and expiry.
 Three match scenarios cover:
 
 - Classic kit selection, acceptance, real melee damage and elimination, exact
-  original inventories (including armor and offhand), XP and position recovery.
+  original inventories (including custom data, armor and offhand), XP and position recovery.
 - Own-inventory acceptance, consuming a golden apple and forfeiting; recovery
   preserves the consumption instead of refunding the item.
 - Disconnecting during a kit fight, reconnecting with the original inventory,
-  and reconnecting again without retaining kit equipment or duplicating items.
+  then adding a new item and verifying it survives a second reconnect after recovery discovery finishes.
 
 All matches use the same arena sequentially, proving it becomes available again.
+CI requires all six scenarios to pass and verifies the version in the Paper log.
 After Paper shuts down, CI checks three durable results with the corresponding
 end reasons, six archived player snapshots (four with inventory replacement),
 and zero pending snapshots. Skipped or silently failed match tests cannot satisfy
@@ -32,10 +35,4 @@ Docker/Testcontainers or connect it to a managed database. Cross-server
 HuskSync/Redis transfers, server-crash recovery and other objectives are not
 covered by this same-server suite.
 
-Known client limitation (verified 2026-09-07): minecraft-data 3.116.0 describes
-1.21.11 dust particles as four floats, while the pinned Paper runtime encodes
-an integer color and a float scale (`DustParticleOptions.STREAM_CODEC`). The
-bot logs `PartialReadError` for arena boundary dust. Combat damage, results,
-exact inventory recovery and SQL assertions pass with particles still enabled;
-this suite does not certify particle rendering. Do not suppress other decoder
-errors or weaken gameplay to hide this client protocol mismatch.
+Player-visible particle rendering requires a separate check in a Minecraft client.

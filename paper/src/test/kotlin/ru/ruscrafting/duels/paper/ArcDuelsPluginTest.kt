@@ -972,10 +972,7 @@ class ArcDuelsPluginTest : StringSpec({
                 val plain = PlainTextComponentSerializer.plainText().serialize(prompt)
                 plain shouldContain "12.34💰"
                 plain shouldContain "24.68💰"
-                fun hasConfirmation(component: Component): Boolean =
-                    component.clickEvent()?.value() == "/duel rematch ${outcome.matchId} confirm" ||
-                        component.children().any(::hasConfirmation)
-                hasConfirmation(prompt) shouldBe true
+                prompt.containsRunCommand("/duel rematch ${outcome.matchId} confirm") shouldBe true
 
                 controller.rematch(first, outcome.matchId, confirmedStake = true)
                 val challenge = registry.pendingFor(PlayerId(first.uniqueId)).single()

@@ -44,7 +44,7 @@ function titles(player) {
 
 async function seed(player, server, x, marker, signal) {
   await player.teleport(x, -60, 0.5);
-  await player.giveItem(marker, 3);
+  server.execute(`minecraft:give ${player.username} ${marker}[minecraft:custom_data={arcduels_marker:"${marker}"}] 3`);
   await player.giveItem('iron_helmet', 1);
   await player.bot.equip(player.bot.inventory.items().find(item => item.name === 'iron_helmet'), 'head');
   await player.giveItem('torch', 5);
@@ -56,6 +56,9 @@ async function seed(player, server, x, marker, signal) {
   await waitForState(player, marker, undefined,
     () => count(player, marker) === 3 && player.bot.experience.level === 7,
     { signal, message: `${player.username}: seed requires ${marker}=3 and XP level=7` });
+  const markerItem = player.bot.inventory.items().find(item => item.name === marker);
+  assert.ok(markerItem?.componentMap?.has('custom_data'),
+    `${player.username}: seed must contain a custom-data item`);
   return { inventory: inventory(player), x, marker };
 }
 
@@ -162,8 +165,23 @@ test('disconnect during a kit fight restores the player on reconnect without kee
   await restored(player, first, signal);
   await restored(opponent, second, signal);
   await expect(player).toHaveReceivedMessage(`Victory over ${opponent.username}`);
-  // A second reconnect must not replay the archived snapshot or duplicate items.
-  await opponent.rejoin();
-  await restored(opponent, second, signal);
+  // Change inventory after the first recovery to detect an erroneous replay of the archived state.
+  await opponent.giveItem('amethyst_shard', 2);
+  const updated = { ...second, inventory: inventory(opponent) };
+  await player.makeOp();
+  try {
+    await opponent.rejoin();
+    const since = player.getMessageBufferIndex();
+    await waitUntil(() => {
+      const state = 'ARCDUELS_QA kind=player preparing=false locked=false post_match=false pending_recovery=false';
+      if (player.messageBuffer.slice(since).some(message => message.includes(state))) return true;
+      player.chat(`/duel admin qa player ${opponent.username}`);
+      return false;
+    }, { timeout: RESULT_TIMEOUT, interval: 500, signal, message: 'Reconnect must finish checking for pending recovery' });
+    await restored(opponent, updated, signal);
+  } finally {
+    await player.deOp();
+  }
   assert.equal(count(opponent, 'diamond_sword'), 0);
+  assert.equal(count(opponent, 'amethyst_shard'), 2);
 });
