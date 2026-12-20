@@ -5,13 +5,16 @@ import io.kotest.matchers.shouldBe
 import io.kotest.assertions.throwables.shouldThrow
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import org.bukkit.Bukkit
 import org.bukkit.OfflinePlayer
+import org.bukkit.Server
 import ru.arc.core.BoundedAsyncExecutor
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import java.io.DataOutputStream
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -121,51 +124,77 @@ class DuelsLifecycleTest : StringSpec({
         failOnUnsupportedMockBukkitOperation {
             MockBukkitTestRuntime.open().use { paper ->
                 val plugin = paper.loadReadyDuelsPlugin()
-                val worldFolder = Files.createTempDirectory("duels-offline-names")
-                val world = object : org.mockbukkit.mockbukkit.world.WorldMock(org.bukkit.WorldCreator("world")) {
-                    override fun getWorldFolder() = worldFolder.toFile()
-                }
-                paper.server.addWorld(world)
-                val cached = UUID.randomUUID()
-                val persisted = UUID.randomUUID()
-                val root = world.worldFolder.toPath().resolve("playerdata")
-                Files.createDirectories(root)
-                DataOutputStream(GZIPOutputStream(Files.newOutputStream(root.resolve("$persisted.dat")))).use { out ->
-                    out.writeByte(10); out.writeUTF("")
-                    out.writeByte(10); out.writeUTF("bukkit")
-                    out.writeByte(8); out.writeUTF("lastKnownName"); out.writeUTF("SavedName")
-                    out.writeByte(0); out.writeByte(0)
-                }
-                listOf(cached to "CachedName", persisted to null).forEach { (id, name) ->
-                    val profile = paper.server.createProfileExact(id, name)
-                    paper.server.playerList.addOfflinePlayer(mockk<OfflinePlayer> {
-                        every { uniqueId } returns id
-                        every { playerProfile } answers { check(Bukkit.isPrimaryThread()); profile }
-                        every { getName() } throws AssertionError("Cold OfflinePlayer.name is forbidden")
-                    })
-                }
-                val field = ArcDuelsPlugin::class.java.getDeclaredField("worker").apply { isAccessible = true }
-                val worker = field.get(plugin) as BoundedAsyncExecutor
-                val entered = CountDownLatch(1)
+                val level = Files.createTempDirectory("duels-offline-names")
                 val release = CountDownLatch(1)
-                worker.submit { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
                 try {
-                    entered.await(5, TimeUnit.SECONDS) shouldBe true
-                    val names = plugin.loadPlayerNames(listOf(cached, persisted))
-                    names.isDone shouldBe false
-                    release.countDown()
-                    awaitDuels(paper, names)
-                    names.get() shouldBe mapOf(cached to "CachedName", persisted to "SavedName")
+                    mockkObject(paper.server) {
+                        val levelDirectory = Server::class.java.methods.singleOrNull { it.name == "getLevelDirectory" }
+                        val data = if (levelDirectory == null) {
+                            val world = object : org.mockbukkit.mockbukkit.world.WorldMock(org.bukkit.WorldCreator("world")) {
+                                override fun getWorldFolder() = level.toFile()
+                            }
+                            paper.server.addWorld(world)
+                            Files.createDirectories(level.resolve("playerdata"))
+                        } else {
+                            every { levelDirectory.invoke(paper.server) } returns level
+                            Files.createDirectories(level.resolve("players/data"))
+                        }
+                        val cached = UUID.randomUUID()
+                        val persisted = UUID.randomUUID()
+                        writeOfflineName(data, cached, "StaleName")
+                        writeOfflineName(data, persisted, "SavedName")
+                        val profileReads = mutableListOf<UUID>()
+                        listOf(cached to "CachedName", persisted to null).forEach { (id, name) ->
+                            val profile = paper.server.createProfileExact(id, name)
+                            paper.server.playerList.addOfflinePlayer(mockk<OfflinePlayer> {
+                                every { uniqueId } returns id
+                                every { playerProfile } answers {
+                                    check(Bukkit.isPrimaryThread())
+                                    profileReads += id
+                                    profile
+                                }
+                                every { getName() } throws AssertionError("Cold OfflinePlayer.name is forbidden")
+                            })
+                        }
+                        val field = ArcDuelsPlugin::class.java.getDeclaredField("worker").apply { isAccessible = true }
+                        val worker = field.get(plugin) as BoundedAsyncExecutor
+                        val entered = CountDownLatch(1)
+                        worker.submit { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
+                        entered.await(5, TimeUnit.SECONDS) shouldBe true
+
+                        val names = plugin.loadPlayerNames(listOf(cached, persisted))
+                        paper.performTicks(2)
+                        profileReads shouldBe listOf(cached, persisted)
+                        names.isDone shouldBe false
+                        release.countDown()
+
+                        awaitDuels(paper, names)
+                        names.get() shouldBe mapOf(cached to "CachedName", persisted to "SavedName")
+                    }
                 } finally {
                     release.countDown()
                     paper.server.pluginManager.disablePlugin(plugin)
                     plugin.drained().get(5, TimeUnit.SECONDS)
-                    worldFolder.toFile().deleteRecursively()
+                    level.toFile().deleteRecursively()
                 }
             }
         }
     }
 })
+
+private fun writeOfflineName(directory: Path, id: UUID, name: String) {
+    DataOutputStream(GZIPOutputStream(Files.newOutputStream(directory.resolve("$id.dat")))).use { out ->
+        out.writeByte(10)
+        out.writeUTF("")
+        out.writeByte(10)
+        out.writeUTF("bukkit")
+        out.writeByte(8)
+        out.writeUTF("lastKnownName")
+        out.writeUTF(name)
+        out.writeByte(0)
+        out.writeByte(0)
+    }
+}
 
 private fun awaitDuels(paper: MockBukkitTestRuntime, future: CompletableFuture<*>) {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
