@@ -244,7 +244,7 @@ class ArcDuelsPluginTest : StringSpec({
         val listener = slot<(CrossServerChallengeMessage) -> Unit>()
         val bus = mockk<CrossServerChallengeBus>(relaxed = true)
         every { bus.subscribe(capture(listener)) } returns AutoCloseable { }
-        val local = ServerId("slimefun")
+        val local = ServerId("parkour")
         val remote = ServerId("survival")
         val target = paper.addReadyDuelsPlayer(plugin, "IsolatedTarget")
         val senderId = PlayerId(java.util.UUID.randomUUID())
