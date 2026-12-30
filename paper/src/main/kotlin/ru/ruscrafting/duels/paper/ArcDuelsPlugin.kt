@@ -524,7 +524,7 @@ open class ArcDuelsPlugin : JavaPlugin() {
                 guiItems = guiItems,
                 menuLayouts = menuLayouts,
             ) { player ->
-                gui.openMain(player)
+                gui.returnToMain(player)
             }
         lifecycle.own(multiplayerGui)
         var publishArenaStatus: () -> Unit = {}
@@ -607,7 +607,6 @@ open class ArcDuelsPlugin : JavaPlugin() {
                 admin,
                 targets,
                 controller::challenge,
-                controller::showStatistics,
                 serverNames,
                 arenaChoices = { rules ->
                     network.arenas?.choices(rules, rules.kitId?.let(kits::fingerprint)) ?: arenas.choices(serverId, rules)

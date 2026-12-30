@@ -497,7 +497,14 @@ losses, win rate, and streak; clicking runs `/duel <player>` and opens that
 player's challenge setup. Untrusted names are inserted as plain text, never as
 MiniMessage markup or command syntax.
 
-The main menu has one separate history entry. It records the complete accepted
+The main menu, opponent and objective choices, guide, statistics and results
+use native dialogs. The main guide includes current arena and queue counts.
+The shared footer follows actual visits, including the Activities menu. A direct
+command has a Close footer. Kit contents, match drafts, group lobbies and the
+arena editor use inventories. The legacy layout IDs remain valid on upgrade.
+Native captions and guides use the `dialog` section in each locale bundle.
+
+Open My stats → Match history or run `/duel history`. The history records the complete accepted
 rules, exact server and arena, score, completion reason, ratings, and last-known
 names. Selecting a result opens the head-to-head record. For
 `rematch-window-seconds` (default `180`, bounded to `30..900`) either participant

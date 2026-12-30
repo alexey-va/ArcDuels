@@ -19,6 +19,25 @@ class DuelWagerControllerTest : StringSpec({
     }
     afterSpec { paper.close() }
 
+    "challenge creation rechecks access after the inventory has closed" {
+        val first = paper.addReadyDuelsPlayer(plugin, "RevokedSender")
+        val second = paper.addReadyDuelsPlayer(plugin, "RevokedTarget")
+        val registry = ChallengeRegistry(Clock.systemUTC())
+        val targets = DuelTargetDirectory(plugin, ServerId("test"), null)
+        DuelController(plugin, registry, mockk(relaxed = true), InMemoryStatisticsRepository(), LocaleService.load(plugin),
+            targets, ServerId("test")).use { controller ->
+            val rules = DuelRules(DuelMode.KIT, KitId("classic"))
+            val revoked = first.addAttachment(plugin, "arcduels.use", false)
+            controller.challenge(first, targets.local(second), rules)
+            registry.pendingCount shouldBe 0
+            first.removeAttachment(revoked)
+            controller.challenge(first, targets.local(second), rules)
+            registry.pendingCount shouldBe 1
+        }
+        first.disconnect()
+        second.disconnect()
+    }
+
     "leaving during funding waits for the result then refunds without starting combat" {
         val sessions = mockk<DuelSessionManager>(relaxed = true)
         val funding = CompletableFuture<WagerPrepareResult>()

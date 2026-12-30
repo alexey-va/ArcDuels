@@ -17,27 +17,6 @@ sources:
   duels:
     path: paper/src/main/resources/lang/ru.yml
     include:
-      - menu.main.title
-      - menu.main.challenge
-      - menu.main.challenge-lore
-      - menu.main.queue
-      - menu.main.queue-lore
-      - menu.main.leaderboard
-      - menu.main.leaderboard-lore
-      - menu.main.modes
-      - menu.main.modes-lore
-      - menu.main.multiplayer
-      - menu.main.multiplayer-lore
-      - menu.main.kits
-      - menu.main.kits-lore
-      - menu.main.stats
-      - menu.main.stats-lore
-      - menu.main.help
-      - menu.main.help-lore
-      - menu.main.recovery
-      - menu.main.recovery-lore
-      - menu.main.admin
-      - menu.main.admin-lore
       - menu.common.back
       - menu.common.page
       - menu.common.previous
@@ -81,8 +60,6 @@ surfaces:
         - multiplayer.preparing
 
   items:
-    - {id: main-multiplayer, material: PLAYER_HEAD, name: duels:menu.main.multiplayer, lore: duels:menu.main.multiplayer-lore}
-    - {id: main-recovery, material: RECOVERY_COMPASS, name: duels:menu.main.recovery, lore: duels:menu.main.recovery-lore}
     - {id: kit-classic, material: DIAMOND_SWORD, name: duels:kit.classic.name, lore: [duels:kit.classic.description, duels:menu.kits.contents]}
     - {id: kit-axe, material: DIAMOND_AXE, name: duels:kit.axe.name, lore: [duels:kit.axe.description, duels:menu.kits.contents]}
     - {id: kit-archer, material: BOW, name: duels:kit.archer.name, lore: [duels:kit.archer.description, duels:menu.kits.contents]}
@@ -105,51 +82,6 @@ surfaces:
     - {id: policy-personal, material: BUNDLE, name: duels:multiplayer.kit-policy.per_player}
 
   inventories:
-    - id: main-root-player
-      title: duels:menu.main.title
-      rows: 5
-      filler: GRAY_STAINED_GLASS_PANE
-      background-item: arc:background
-      items:
-        - {slot: 4, material: PLAYER_HEAD, name: duels:menu.main.stats, lore: duels:menu.main.stats-lore}
-        - {slot: 11, material: NETHERITE_SWORD, name: duels:menu.main.challenge, lore: duels:menu.main.challenge-lore}
-        - {slot: 15, material: PLAYER_HEAD, name: duels:menu.main.multiplayer, lore: duels:menu.main.multiplayer-lore}
-        - {slot: 28, material: TARGET, name: duels:menu.main.modes, lore: duels:menu.main.modes-lore}
-        - {slot: 29, material: CHEST, name: duels:menu.main.kits, lore: duels:menu.main.kits-lore}
-        - {slot: 31, material: CLOCK, name: duels:menu.main.queue, lore: duels:menu.main.queue-lore, placeholders: {active: '2', waiting: '1'}}
-        - {slot: 33, material: GOLD_INGOT, name: duels:menu.main.leaderboard, lore: duels:menu.main.leaderboard-lore}
-        - {slot: 34, material: WRITABLE_BOOK, name: duels:menu.main.help, lore: duels:menu.main.help-lore}
-    - id: main-root-admin
-      title: duels:menu.main.title
-      rows: 5
-      filler: GRAY_STAINED_GLASS_PANE
-      background-item: arc:background
-      items:
-        - {slot: 4, material: PLAYER_HEAD, name: duels:menu.main.stats, lore: duels:menu.main.stats-lore}
-        - {slot: 11, material: NETHERITE_SWORD, name: duels:menu.main.challenge, lore: duels:menu.main.challenge-lore}
-        - {slot: 15, material: PLAYER_HEAD, name: duels:menu.main.multiplayer, lore: duels:menu.main.multiplayer-lore}
-        - {slot: 28, material: TARGET, name: duels:menu.main.modes, lore: duels:menu.main.modes-lore}
-        - {slot: 29, material: CHEST, name: duels:menu.main.kits, lore: duels:menu.main.kits-lore}
-        - {slot: 31, material: CLOCK, name: duels:menu.main.queue, lore: duels:menu.main.queue-lore, placeholders: {active: '2', waiting: '1'}}
-        - {slot: 33, material: GOLD_INGOT, name: duels:menu.main.leaderboard, lore: duels:menu.main.leaderboard-lore}
-        - {slot: 34, material: WRITABLE_BOOK, name: duels:menu.main.help, lore: duels:menu.main.help-lore}
-        - {slot: 40, material: COMPARATOR, name: duels:menu.main.admin, lore: duels:menu.main.admin-lore}
-    - id: main-root-admin-recovery
-      title: duels:menu.main.title
-      rows: 5
-      filler: GRAY_STAINED_GLASS_PANE
-      background-item: arc:background
-      items:
-        - {slot: 4, material: PLAYER_HEAD, name: duels:menu.main.stats, lore: duels:menu.main.stats-lore}
-        - {slot: 11, material: NETHERITE_SWORD, name: duels:menu.main.challenge, lore: duels:menu.main.challenge-lore}
-        - {slot: 15, material: PLAYER_HEAD, name: duels:menu.main.multiplayer, lore: duels:menu.main.multiplayer-lore}
-        - {slot: 28, material: TARGET, name: duels:menu.main.modes, lore: duels:menu.main.modes-lore}
-        - {slot: 29, material: CHEST, name: duels:menu.main.kits, lore: duels:menu.main.kits-lore}
-        - {slot: 31, material: CLOCK, name: duels:menu.main.queue, lore: duels:menu.main.queue-lore, placeholders: {active: '2', waiting: '1'}}
-        - {slot: 33, material: GOLD_INGOT, name: duels:menu.main.leaderboard, lore: duels:menu.main.leaderboard-lore}
-        - {slot: 34, material: WRITABLE_BOOK, name: duels:menu.main.help, lore: duels:menu.main.help-lore}
-        - {slot: 39, material: RECOVERY_COMPASS, name: duels:menu.main.recovery, lore: duels:menu.main.recovery-lore}
-        - {slot: 41, material: COMPARATOR, name: duels:menu.main.admin, lore: duels:menu.main.admin-lore}
     - id: kit-catalog-expanded
       title: duels:menu.kits.title
       rows: 5

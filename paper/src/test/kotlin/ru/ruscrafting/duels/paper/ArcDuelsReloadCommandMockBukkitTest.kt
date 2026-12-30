@@ -55,8 +55,9 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
 
             // Repair the file so only the permission race is under test.
             editCommandConfig(plugin) { set("countdown-seconds", 3) }
+            val dialogs = DuelDialogFixture(plugin)
             admin.performCommand("duel") shouldBe true
-            admin.simulateInventoryClick(admin.openInventory, ClickType.LEFT, 40)
+            dialogs.click(admin, "admin")
             admin.drainPlainMessages()
             admin.isOp = false
             admin.simulateInventoryClick(admin.openInventory, ClickType.LEFT, 33)

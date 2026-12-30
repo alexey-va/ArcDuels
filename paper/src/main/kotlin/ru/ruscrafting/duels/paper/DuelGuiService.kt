@@ -4,6 +4,7 @@ import io.papermc.paper.datacomponent.DataComponentTypes
 import io.papermc.paper.datacomponent.item.ResolvableProfile
 import io.papermc.paper.event.player.AsyncChatEvent
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.JoinConfiguration
 import net.kyori.adventure.text.format.TextDecoration
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Bukkit
@@ -21,6 +22,9 @@ import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import ru.arc.core.BukkitTaskScheduler
 import ru.arc.paper.menu.DEFAULT_MENU_CLICKS
+import ru.arc.paper.menu.DialogTables
+import ru.arc.paper.menu.PaperDialogBody
+import ru.arc.paper.menu.PaperDialogRuntime
 import ru.arc.paper.menu.PaperMenuConfiguration
 import ru.arc.paper.menu.PaperMenuFrame
 import ru.arc.paper.menu.PaperMenuRuntime
@@ -46,6 +50,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -59,7 +64,6 @@ class DuelGuiService internal constructor(
     private val admin: DuelAdminCommand,
     private val targets: DuelTargetDirectory,
     private val challengeAction: (Player, DuelTarget, DuelRules, ArenaSelection?) -> Unit,
-    private val statisticsAction: (Player, DuelTarget) -> Unit,
     private val serverNames: ServerDisplayNames = ServerDisplayNames.load(plugin.config, plugin.logger::warning),
     private val arenaChoices: (DuelRules) -> List<ArenaChoice> = { emptyList() },
     private val multiplayerAction: (Player) -> Unit = {},
@@ -97,65 +101,148 @@ class DuelGuiService internal constructor(
             }
         }
 
-    fun openChallenge(player: Player, target: DuelTarget) = openObjectives(player, target)
+    private val dialogs = PaperDialogRuntime(plugin)
 
-    fun openMain(player: Player) {
-        val holder = MainMenuHolder()
-        val inventory = create(holder, locales.component(player, "menu.main.title"))
-        inventory.setItem(4, playerHead(player, locales.component(player, "menu.main.stats"), locales.lines(player, "menu.main.stats-lore")))
-        inventory.setItem(11, item(player, Material.NETHERITE_SWORD, "menu.main.challenge", "menu.main.challenge-lore"))
-        inventory.setItem(15, item(player, Material.PLAYER_HEAD, "menu.main.multiplayer", "menu.main.multiplayer-lore"))
-        inventory.setItem(28, item(player, Material.TARGET, "menu.main.modes", "menu.main.modes-lore"))
-        inventory.setItem(29, item(player, Material.CHEST, "menu.main.kits", "menu.main.kits-lore"))
-        inventory.setItem(
-            31,
-            item(
-                player,
-                Material.CLOCK,
-                "menu.main.queue",
-                "menu.main.queue-lore",
-                LocaleService.text("active", sessions.activeArenaCount()),
-                LocaleService.text("waiting", sessions.queueSize()),
-            ),
-        )
-        inventory.setItem(33, item(player, Material.GOLD_INGOT, "menu.main.leaderboard", "menu.main.leaderboard-lore"))
-        inventory.setItem(34, item(player, Material.WRITABLE_BOOK, "menu.main.help", "menu.main.help-lore"))
-        mainRecoverySlot(player)?.let { inventory.setItem(it, item(player, Material.RECOVERY_COMPASS, "menu.main.recovery", "menu.main.recovery-lore")) }
-        mainAdminSlot(player)?.let { inventory.setItem(it, item(player, Material.COMPARATOR, "menu.main.admin", "menu.main.admin-lore")) }
-        show(player, inventory)
+    /**
+     * Starting a command invalidates pending chat input. Core keeps actual ancestors when
+     * the command was dispatched synchronously by another plugin's native button.
+     */
+    private fun begin(player: Player) {
+        pendingStakes.remove(player.uniqueId)
+        pendingArenaNames.remove(player.uniqueId)
+        asyncMenuRequests.invalidate(player.uniqueId)
+        dialogs.beginFlow(player)
     }
 
-    fun openTargets(player: Player, requestedPage: Int = 0) {
-        val availableTargets =
-            targets.players()
-                .filter { target ->
-                    if (target.uniqueId == player.uniqueId) return@filter false
-                    val local = plugin.server.getPlayer(target.uniqueId) ?: return@filter true
-                    !sessions.isEngaged(local) && !sessions.isStateLocked(local)
-                }
-        val page = pageWindow(availableTargets, requestedPage, CONTENT_SLOTS.size)
-        val holder = TargetMenuHolder(page.index, page.hasPrevious, page.hasNext)
-        val inventory = create(holder, locales.component(player, "menu.targets.title", LocaleService.text("page", page.index + 1), LocaleService.text("pages", page.totalPages)))
-        page.items.forEachIndexed { index, target ->
-            val slot = CONTENT_SLOTS[index]
-            holder.targets[slot] = target
-            inventory.setItem(
-                slot,
-                playerHead(
-                    target.uniqueId,
-                    target.name,
-                    locales.component(player, "menu.targets.player", LocaleService.text("player", target.name)),
-                    locales.lines(
-                        player,
-                        "menu.targets.player-lore",
-                        LocaleService.component("server", serverNames.display(target.server)),
-                    ),
-                ),
+    private fun view(player: Player) = DuelDialogView(player, locales, dialogs)
+
+    fun openChallenge(player: Player, target: DuelTarget) {
+        begin(player)
+        openObjectives(player, target)
+    }
+
+    fun openMain(player: Player) {
+        begin(player)
+        showMain(player)
+    }
+
+    /** The inventory owns physical items. Its explicit Back resumes the consumed native visit. */
+    internal fun returnToMain(player: Player) {
+        player.closeInventory()
+        if (!dialogs.ownsCurrentVisit(player)) begin(player)
+        showMain(player)
+    }
+
+    private fun showMain(player: Player) {
+        with(view(player)) {
+            val guide = panel(
+                text("main.guide"),
+                text("main.group"),
+                text("main.queue", LocaleService.text("active", sessions.activeArenaCount()),
+                    LocaleService.text("waiting", sessions.queueSize())),
             )
+            val actions = buildList {
+                add(action("challenge", 0xE50B, tip = text("tips.challenge")) { openTargets(player) })
+                add(action("multiplayer", 0x10A012, tip = text("tips.multiplayer")) {
+                    leaveForInventory(player) { multiplayerAction(player) }
+                })
+                add(action("modes", 0x10A014, tip = text("tips.modes")) { openModes(player) })
+                add(action("kits", 0x10A01E, tip = text("tips.kits")) {
+                    leaveForInventory(player) { openKits(player) }
+                })
+                add(action("stats", 0x10A000, tip = text("tips.stats")) { openStatistics(player) })
+                add(action("leaderboard", 0x10A001, tip = text("tips.leaderboard")) { showLeaderboard(player, 0) })
+                add(action("help", 0x10A01C) { showHelp(player) })
+                if (sessions.hasPendingRecovery(player)) {
+                    add(action("recovery", 0x10A01F, tip = text("tips.recovery")) {
+                        if (sessions.hasPendingRecovery(player) && sessions.requestRecovery(player)) {
+                            dialogs.close(player)
+                            player.sendMessage(locales.notice(player, "session.recovery-requested"))
+                        } else showMain(player)
+                    })
+                }
+                if (player.hasPermission(ADMIN_PERMISSION)) {
+                    add(action("admin", 0xF9069, tip = text("tips.admin")) {
+                        if (player.hasPermission(ADMIN_PERMISSION)) leaveForInventory(player) { openAdmin(player) }
+                        else showMain(player)
+                    })
+                }
+            }
+            show("main", body = listOf(guide), buttons = actions, reopen = { showMain(player) })
         }
-        if (availableTargets.isEmpty()) inventory.setItem(22, item(player, Material.BARRIER, "menu.targets.empty"))
-        navigation(player, inventory, page, MenuBack.MAIN)
-        show(player, inventory)
+    }
+
+    /**
+     * Called only after Core has consumed every action of this visit. Hide the native
+     * screen while the kit/draft inventory is open, retaining its real Back history.
+     */
+    private fun leaveForInventory(player: Player, open: () -> Unit) {
+        // HuskSync shades a pre-dialog Audience on the compile classpath. Paper supplies this method.
+        player.javaClass.getMethod("closeDialog").invoke(player)
+        open()
+    }
+
+    private fun available(player: Player, target: DuelTarget): Boolean {
+        if (target.uniqueId == player.uniqueId) return false
+        val local = plugin.server.getPlayer(target.uniqueId) ?: return true
+        return !sessions.isEngaged(local) && !sessions.isStateLocked(local)
+    }
+
+    private fun openTargets(player: Player, requestedPage: Int = 0, changed: Boolean = false) {
+        val page = pageWindow(targets.players().filter { available(player, it) }, requestedPage, TARGETS_PER_PAGE)
+        with(view(player)) {
+            val body = buildList {
+                if (changed) add(PaperDialogBody(text("targets.changed"), 296))
+                if (page.items.isEmpty()) add(PaperDialogBody(text("targets.empty"), 296))
+            }
+            val actions = buildList {
+                page.items.forEachIndexed { index, target ->
+                    add(action("target_$index", 0x10A000, Component.text(target.name),
+                        text("targets.server", LocaleService.component("server", serverNames.display(target.server)))) {
+                        val current = targets.find(target.uniqueId)
+                        if (current != null && available(player, current)) openObjectives(player, current)
+                        else openTargets(player, page.index, changed = true)
+                    })
+                }
+                page(page) { openTargets(player, it) }
+            }
+            show("targets", title("targets", page), body, actions, reopen = { openTargets(player, page.index) })
+        }
+    }
+
+    private fun openObjectives(player: Player, target: DuelTarget) {
+        with(view(player)) {
+            val actions = DuelObjectiveType.entries.map { objective ->
+                action(objective.key, objective.icon, text("modes.${objective.key}.label"), text("modes.${objective.key}.tip")) {
+                    val current = targets.find(target.uniqueId)
+                    if (current == null || !available(player, current)) {
+                        show("objectives", body = listOf(PaperDialogBody(text("targets.changed"), 296)))
+                    } else leaveForInventory(player) { openLoadouts(player, current, objective) }
+                }
+            }
+            show("objectives", body = listOf(PaperDialogBody(
+                text("targets.opponent", LocaleService.text("player", target.name)), 296,
+            )), buttons = actions, reopen = { openObjectives(player, target) })
+        }
+    }
+
+    private fun openModes(player: Player) {
+        with(view(player)) {
+            val rows = DuelObjectiveType.entries.map { objective ->
+                listOf(text("modes.${objective.key}.name"), text("modes.${objective.key}.tip"))
+            }
+            show("modes", body = listOf(DialogTables.filledBody(rows, null, 296, listOf(27, 73), DialogTables.PanelSkin.NAVY)),
+                buttons = listOf(action("challenge", 0xE50B, width = 200) { openTargets(player) }), columns = 1)
+        }
+    }
+
+    private fun showHelp(player: Player) {
+        with(view(player)) {
+            val inventory = if (runtimeSettings()?.playerStateMode == PlayerStateMode.DISPOSABLE) "kits" else "protected"
+            show("help", body = listOf(panel(text("help.invite"), text("help.respond"), text("help.$inventory"),
+                text("help.leave"), text("help.stats"))),
+                buttons = listOf(action("challenge", 0xE50B, width = 200) { openTargets(player) }), columns = 1)
+        }
     }
 
     fun openAdmin(player: Player) {
@@ -311,150 +398,137 @@ class DuelGuiService internal constructor(
         show(player, inventory)
     }
 
-    fun openLeaderboard(player: Player, requestedPage: Int = 0) {
-        val request = asyncMenuRequests.begin(player.uniqueId)
-        player.sendActionBar(locales.component(player, "menu.leaderboard.loading"))
-        val limit = runtimeSettings()?.guiLeaderboardLimit ?: MAX_LEADERBOARD_ENTRIES
-        statistics.leaderboard(limit).thenCompose { entries ->
-            targets.names(entries.filter { it.playerName == null }.map { it.playerId.value }).thenApply { entries to it }
-        }.whenComplete { prepared, failure ->
+    /**
+     * Publish a child visit before starting the read, including for a synchronous cache hit.
+     * Dismissal invalidates the request so a late database completion cannot reopen a screen.
+     */
+    private fun <T> loadResults(
+        player: Player,
+        id: String,
+        read: () -> CompletableFuture<T>,
+        render: DuelDialogView.(T) -> Unit,
+    ) {
+        val ui = view(player)
+        val token = asyncMenuRequests.begin(player.uniqueId)
+        ui.show(id, body = listOf(PaperDialogBody(ui.text("results.loading"), 296)),
+            onDismiss = { asyncMenuRequests.invalidate(player.uniqueId) })
+        read().whenComplete { result, failure ->
             runSync {
-                if (!player.isOnline || !asyncMenuRequests.isCurrent(player.uniqueId, request)) return@runSync
+                if (!player.isOnline || !asyncMenuRequests.isCurrent(player.uniqueId, token) ||
+                    !dialogs.ownsCurrentVisit(player)) return@runSync
+                asyncMenuRequests.invalidate(player.uniqueId)
                 if (failure != null) {
-                    player.sendMessage(locales.notice(player, "error.leaderboard"))
-                    return@runSync
-                }
-                val (entries, names) = requireNotNull(prepared)
-                val page = pageWindow(entries, requestedPage, CONTENT_SLOTS.size)
-                val holder = LeaderboardMenuHolder(page.index, page.hasPrevious, page.hasNext)
-                val inventory = create(holder, locales.component(player, "menu.leaderboard.title", LocaleService.text("page", page.index + 1), LocaleService.text("pages", page.totalPages)))
-                page.items.forEachIndexed { index, entry ->
-                    val slot = CONTENT_SLOTS[index]
-                    val name = entry.playerName ?: names[entry.playerId.value] ?: entry.playerId.toString().take(8)
-                    inventory.setItem(
-                        slot,
-                        playerHead(
-                            entry.playerId.value,
-                            name,
-                            locales.component(player, "menu.leaderboard.entry", LocaleService.text("position", entry.position), LocaleService.text("player", name)),
-                            locales.lines(
-                                player,
-                                "menu.leaderboard.entry-lore",
-                                LocaleService.text("rating", entry.rating),
-                                LocaleService.text("wins", entry.wins),
-                                LocaleService.text("losses", entry.losses),
-                            ),
-                        ),
-                    )
-                }
-                if (entries.isEmpty()) inventory.setItem(22, item(player, Material.PAPER, "menu.leaderboard.empty"))
-                navigation(player, inventory, page, MenuBack.MAIN)
-                show(player, inventory)
+                    ui.show(id, body = listOf(PaperDialogBody(ui.text("results.error"), 296)),
+                        buttons = listOf(ui.action("retry", 0xF9072, width = 200) { loadResults(player, id, read, render) }),
+                        columns = 1)
+                } else ui.render(result)
             }
+        }
+    }
+
+    private fun openStatistics(player: Player) {
+        loadResults(player, "stats", { statistics.find(PlayerId(player.uniqueId)) }) { stats ->
+            fun value(value: Any) = text("results.value", LocaleService.text("value", value))
+            val card = facts(
+                text("results.rating") to value(stats.rating),
+                text("results.wins") to value(stats.wins),
+                text("results.losses") to value(stats.losses),
+                text("results.rate") to value("%.1f%%".format(java.util.Locale.ROOT, stats.winRate * 100)),
+                text("results.streak") to value(stats.currentWinStreak),
+                text("results.best") to value(stats.bestWinStreak),
+            )
+            show("stats", body = listOf(card),
+                buttons = listOf(action("history", 0x10A018, width = 200) { showHistory(player, 0) }),
+                columns = 1, reopen = { openStatistics(player) })
+        }
+    }
+
+    fun openLeaderboard(player: Player, requestedPage: Int = 0) {
+        begin(player)
+        showLeaderboard(player, requestedPage)
+    }
+
+    private fun showLeaderboard(player: Player, requestedPage: Int) {
+        loadResults(player, "leaderboard", {
+            statistics.leaderboard(runtimeSettings()?.guiLeaderboardLimit ?: MAX_LEADERBOARD_ENTRIES).thenCompose { entries ->
+                targets.names(entries.filter { it.playerName == null }.map { it.playerId.value }).thenApply { entries to it }
+            }
+        }) { (entries, names) ->
+            val page = pageWindow(entries, requestedPage, LEADERS_PER_PAGE)
+            val rows = page.items.map { entry ->
+                val name = entry.playerName ?: names[entry.playerId.value] ?: entry.playerId.toString().take(8)
+                listOf(
+                    text("results.position", LocaleService.text("position", entry.position), LocaleService.text("player", name)),
+                    Component.text(entry.rating),
+                    text("results.record", LocaleService.text("wins", entry.wins), LocaleService.text("losses", entry.losses)),
+                )
+            }
+            val body = if (rows.isEmpty()) listOf(PaperDialogBody(text("results.empty"), 296)) else listOf(
+                PaperDialogBody(text("results.legend"), 296),
+                DialogTables.filledBody(rows, listOf("player", "rating", "fights").map { text("results.$it") },
+                    300, listOf(54, 23, 23), DialogTables.PanelSkin.NAVY),
+            )
+            show("leaderboard", title("leaderboard", page), body,
+                buildList { page(page) { showLeaderboard(player, it) } },
+                reopen = { showLeaderboard(player, page.index) })
         }
     }
 
     fun openHistory(player: Player, requestedPage: Int = 0) {
-        val request = asyncMenuRequests.begin(player.uniqueId)
-        player.sendActionBar(locales.component(player, "menu.history.loading"))
+        begin(player)
+        showHistory(player, requestedPage)
+    }
+
+    private fun showHistory(player: Player, requestedPage: Int) {
         val playerId = PlayerId(player.uniqueId)
-        val limit = runtimeSettings()?.guiHistoryLimit ?: MAX_HISTORY_ENTRIES
-        statistics.recentMatches(playerId, limit).whenComplete { matches, failure ->
-            runSync {
-                if (!player.isOnline || !asyncMenuRequests.isCurrent(player.uniqueId, request)) return@runSync
-                if (failure != null) {
-                    player.sendMessage(locales.notice(player, "error.history"))
-                    return@runSync
-                }
-                val page = pageWindow(requireNotNull(matches), requestedPage, CONTENT_SLOTS.size)
-                val holder = HistoryMenuHolder(page.index, page.hasPrevious, page.hasNext)
-                val inventory =
-                    create(
-                        holder,
-                        locales.component(
-                            player,
-                            "menu.history.title",
-                            LocaleService.text("page", page.index + 1),
-                            LocaleService.text("pages", page.totalPages),
-                        ),
-                    )
+        loadResults(player, "history", {
+            statistics.recentMatches(playerId, runtimeSettings()?.guiHistoryLimit ?: MAX_HISTORY_ENTRIES)
+        }) { matches ->
+            val page = pageWindow(matches, requestedPage, MATCHES_PER_PAGE)
+            val body = PaperDialogBody(text(if (matches.isEmpty()) "results.empty" else "results.history"), 296)
+            val actions = buildList {
                 page.items.forEachIndexed { index, match ->
-                    val slot = CONTENT_SLOTS[index]
-                    holder.matches[slot] = match
-                    inventory.setItem(slot, historyItem(player, playerId, match))
+                    val (own, other) = match.scoreFor(playerId)
+                    val won = match.wonBy(playerId)
+                    val label = text(if (won) "results.win" else "results.loss",
+                        LocaleService.text("player", opponentName(playerId, match)), LocaleService.text("score", "$own:$other"))
+                    add(action("match_$index", 0xE50B, label, historyTip(player, playerId, match), width = 288) {
+                        openHeadToHead(player, match)
+                    })
                 }
-                if (matches.isEmpty()) inventory.setItem(22, item(player, Material.PAPER, "menu.history.empty", "menu.history.empty-lore"))
-                navigation(player, inventory, page, MenuBack.MAIN)
-                show(player, inventory)
+                if (page.hasPrevious) add(action("previous", 0xF9063, width = 288) { showHistory(player, page.index - 1) })
+                if (page.hasNext) add(action("next", 0xF9064, width = 288) { showHistory(player, page.index + 1) })
             }
+            show("history", title("history", page), listOf(body), actions, columns = 1,
+                reopen = { showHistory(player, page.index) })
         }
     }
 
-    private fun openHeadToHead(
-        player: Player,
-        recorded: RecordedMatch,
-        historyPage: Int,
-    ) {
-        val request = asyncMenuRequests.begin(player.uniqueId)
+    private fun opponentName(playerId: PlayerId, match: RecordedMatch): String {
+        val opponent = match.opponentOf(playerId)
+        return match.opponentNameOf(playerId) ?: targets.find(opponent.value)?.name ?: opponent.toString().take(8)
+    }
+
+    private fun openHeadToHead(player: Player, recorded: RecordedMatch) {
         val playerId = PlayerId(player.uniqueId)
         val opponentId = recorded.opponentOf(playerId)
-        val opponentName = recorded.opponentNameOf(playerId) ?: targets.find(opponentId.value)?.name ?: opponentId.toString().take(8)
-        statistics.headToHead(playerId, opponentId).whenComplete { comparison, failure ->
-            runSync {
-                if (!player.isOnline || !asyncMenuRequests.isCurrent(player.uniqueId, request)) return@runSync
-                if (failure != null) {
-                    player.sendMessage(locales.notice(player, "error.history"))
-                    return@runSync
-                }
-                val holder = HeadToHeadMenuHolder(opponentId.value, opponentName, historyPage)
-                val inventory = create(holder, locales.component(player, "menu.h2h.title", LocaleService.text("player", opponentName)))
-                inventory.setItem(
-                    11,
-                    playerHead(
-                        player,
-                        locales.component(player, "menu.h2h.you"),
-                        locales.lines(player, "menu.h2h.player-lore", LocaleService.text("wins", requireNotNull(comparison).winsFor(playerId))),
-                    ),
-                )
-                inventory.setItem(
-                    15,
-                    playerHead(
-                        opponentId.value,
-                        opponentName,
-                        locales.component(player, "menu.h2h.opponent", LocaleService.text("player", opponentName)),
-                        locales.lines(player, "menu.h2h.player-lore", LocaleService.text("wins", comparison.winsFor(opponentId))),
-                    ),
-                )
-                inventory.setItem(
-                    13,
-                    item(
-                        player,
-                        Material.CLOCK,
-                        "menu.h2h.matches",
-                        "menu.h2h.matches-lore",
-                        LocaleService.text("matches", comparison.matches),
-                        LocaleService.text("first", comparison.winsFor(playerId)),
-                        LocaleService.text("second", comparison.winsFor(opponentId)),
-                    ),
-                )
-                val target = targets.find(opponentId.value)
-                if (target == null) {
-                    inventory.setItem(31, item(player, Material.BARRIER, "menu.h2h.offline", "menu.h2h.offline-lore"))
-                } else {
-                    inventory.setItem(
-                        31,
-                        item(
-                            player,
-                            Material.NETHERITE_SWORD,
-                            "menu.h2h.challenge",
-                            "menu.h2h.challenge-lore",
-                            LocaleService.text("player", target.name),
-                        ),
-                    )
-                }
-                inventory.setItem(BACK_SLOT, roleItem(player, "back", Material.BLUE_STAINED_GLASS_PANE, "menu.common.back"))
-                show(player, inventory)
+        loadResults(player, "opponent", { statistics.headToHead(playerId, opponentId) }) { comparison ->
+            val name = opponentName(playerId, recorded)
+            val target = targets.find(opponentId.value)?.takeIf { available(player, it) }
+            val body = buildList {
+                add(facts(
+                    text("results.matches") to Component.text(comparison.matches),
+                    text("results.you") to Component.text(comparison.winsFor(playerId)),
+                    Component.text(name) to Component.text(comparison.winsFor(opponentId)),
+                ))
+                if (target == null) add(PaperDialogBody(text("targets.changed"), 296))
             }
+            val actions = if (target == null) emptyList() else listOf(action("challenge", 0xE50B, width = 200) {
+                val current = targets.find(opponentId.value)
+                if (current != null && available(player, current)) openObjectives(player, current)
+                else openHeadToHead(player, recorded)
+            })
+            show("opponent", body = body, buttons = actions, columns = 1, reopen = { openHeadToHead(player, recorded) })
         }
     }
 
@@ -498,18 +572,6 @@ class DuelGuiService internal constructor(
                 show(player, inventory)
             }
         }
-    }
-
-    private fun openObjectives(player: Player, target: DuelTarget) {
-        val holder = ObjectiveMenuHolder(target)
-        val inventory = create(holder, locales.component(player, "menu.objectives.title", LocaleService.text("player", target.name)))
-        objectiveItem(player, DuelObjectiveType.ELIMINATION, Material.DIAMOND_SWORD)?.let { inventory.setItem(11, it) }
-        objectiveItem(player, DuelObjectiveType.KING_OF_THE_HILL, Material.BEACON)?.let { inventory.setItem(13, it) }
-        objectiveItem(player, DuelObjectiveType.SUMO, Material.SLIME_BALL)?.let { inventory.setItem(15, it) }
-        objectiveItem(player, DuelObjectiveType.BOXING, Material.LEATHER_BOOTS)?.let { inventory.setItem(29, it) }
-        objectiveItem(player, DuelObjectiveType.COMBO, Material.BLAZE_POWDER)?.let { inventory.setItem(33, it) }
-        inventory.setItem(BACK_SLOT, roleItem(player, "back", Material.BLUE_STAINED_GLASS_PANE, "menu.common.back"))
-        show(player, inventory)
     }
 
     private fun openLoadouts(player: Player, target: DuelTarget, objective: DuelObjectiveType, requestedPage: Int = 0) {
@@ -646,39 +708,13 @@ class DuelGuiService internal constructor(
         show(player, inventory)
     }
 
-    private fun openModes(player: Player) {
-        val holder = CatalogMenuHolder(CatalogType.MODES)
-        val inventory = create(holder, locales.component(player, "menu.modes.title"))
-        inventory.setItem(11, requireNotNull(objectiveItem(player, DuelObjectiveType.ELIMINATION, Material.DIAMOND_SWORD)))
-        inventory.setItem(13, requireNotNull(objectiveItem(player, DuelObjectiveType.KING_OF_THE_HILL, Material.BEACON)))
-        inventory.setItem(15, requireNotNull(objectiveItem(player, DuelObjectiveType.SUMO, Material.SLIME_BALL)))
-        inventory.setItem(29, requireNotNull(objectiveItem(player, DuelObjectiveType.BOXING, Material.LEATHER_BOOTS)))
-        inventory.setItem(33, requireNotNull(objectiveItem(player, DuelObjectiveType.COMBO, Material.BLAZE_POWDER)))
-        inventory.setItem(BACK_SLOT, roleItem(player, "back", Material.BLUE_STAINED_GLASS_PANE, "menu.common.back"))
-        show(player, inventory)
-    }
-
     private fun openKits(player: Player, requestedPage: Int = 0) {
         val page = pageWindow(kits.all(), requestedPage, CONTENT_SLOTS.size)
-        val holder = CatalogMenuHolder(CatalogType.KITS, page.index, page.hasPrevious, page.hasNext)
+        val holder = CatalogMenuHolder(page.index, page.hasPrevious, page.hasNext)
         val inventory = create(holder, locales.component(player, "menu.kits.title"))
         page.items.forEachIndexed { index, kit -> inventory.setItem(CONTENT_SLOTS[index], kitItem(player, kit)) }
         navigation(player, inventory, page, MenuBack.MAIN)
         show(player, inventory)
-    }
-
-    private fun openQueue(player: Player) {
-        val holder = CatalogMenuHolder(CatalogType.QUEUE)
-        val inventory = create(holder, locales.component(player, "menu.queue.title"))
-        inventory.setItem(12, item(player, Material.IRON_SWORD, "menu.queue.active", "menu.queue.active-lore", LocaleService.text("active", sessions.activeArenaCount())))
-        inventory.setItem(14, item(player, Material.CLOCK, "menu.queue.waiting", "menu.queue.waiting-lore", LocaleService.text("waiting", sessions.queueSize())))
-        inventory.setItem(BACK_SLOT, roleItem(player, "back", Material.BLUE_STAINED_GLASS_PANE, "menu.common.back"))
-        show(player, inventory)
-    }
-
-    private fun showHelp(player: Player) {
-        player.closeInventory()
-        locales.lines(player, "help.lines").forEach(player::sendMessage)
     }
 
     private fun handleClick(
@@ -688,42 +724,19 @@ class DuelGuiService internal constructor(
         shiftClick: Boolean,
         rightClick: Boolean,
     ) {
+        if (!player.checkDuelAccess(locales)) {
+            player.closeInventory()
+            if (dialogs.ownsCurrentVisit(player)) dialogs.close(player)
+            return
+        }
         when (holder) {
-            is MainMenuHolder -> when (slot) {
-                4 -> statisticsAction(player, targets.local(player))
-                11 -> openTargets(player)
-                15 -> multiplayerAction(player)
-                28 -> openModes(player)
-                29 -> openKits(player)
-                31 -> openQueue(player)
-                33 -> openLeaderboard(player)
-                34 -> showHelp(player)
-                mainRecoverySlot(player) -> if (sessions.hasPendingRecovery(player)) {
-                    player.closeInventory()
-                    if (sessions.requestRecovery(player)) {
-                        player.sendMessage(locales.notice(player, "session.recovery-requested"))
-                    }
-                }
-                mainAdminSlot(player) -> if (player.hasPermission(ADMIN_PERMISSION)) openAdmin(player)
-            }
-            is TargetMenuHolder -> when (slot) {
-                BACK_SLOT -> openMain(player)
-                PREVIOUS_SLOT -> if (holder.hasPrevious) openTargets(player, holder.page - 1)
-                NEXT_SLOT -> if (holder.hasNext) openTargets(player, holder.page + 1)
-                else -> holder.targets[slot]?.let { selected ->
-                    targets.find(selected.uniqueId)?.let { openObjectives(player, it) }
-                        ?: player.sendMessage(locales.notice(player, "error.player-left"))
-                }
-            }
-            is ObjectiveMenuHolder -> {
-                if (slot == BACK_SLOT) return openTargets(player)
-                val objective = OBJECTIVE_SLOTS[slot] ?: return
-                targets.find(holder.target.uniqueId)?.let { openLoadouts(player, it, objective) }
-                    ?: player.sendMessage(locales.notice(player, "error.player-left"))
-            }
             is LoadoutMenuHolder -> {
                 val target = targets.find(holder.target.uniqueId) ?: run { player.closeInventory(); player.sendMessage(locales.notice(player, "error.player-left")); return }
-                if (slot == BACK_SLOT) return openObjectives(player, target)
+                if (slot == BACK_SLOT) {
+                    player.closeInventory()
+                    if (!dialogs.ownsCurrentVisit(player)) begin(player)
+                    return openObjectives(player, target)
+                }
                 if (slot == PREVIOUS_SLOT && holder.hasPrevious) return openLoadouts(player, target, holder.objective, holder.page - 1)
                 if (slot == NEXT_SLOT && holder.hasNext) return openLoadouts(player, target, holder.objective, holder.page + 1)
                 val kit = holder.kits[slot]
@@ -745,21 +758,6 @@ class DuelGuiService internal constructor(
                 ARENA_AUTO_SLOT -> openRules(player, holder.draft.copy(arenaSelection = null))
                 else -> holder.choices[slot]?.let { openRules(player, holder.draft.copy(arenaSelection = it)) }
             }
-            is LeaderboardMenuHolder -> when (slot) {
-                BACK_SLOT -> openMain(player)
-                PREVIOUS_SLOT -> if (holder.hasPrevious) openLeaderboard(player, holder.page - 1)
-                NEXT_SLOT -> if (holder.hasNext) openLeaderboard(player, holder.page + 1)
-            }
-            is HistoryMenuHolder -> when (slot) {
-                BACK_SLOT -> openMain(player)
-                PREVIOUS_SLOT -> if (holder.hasPrevious) openHistory(player, holder.page - 1)
-                NEXT_SLOT -> if (holder.hasNext) openHistory(player, holder.page + 1)
-                else -> holder.matches[slot]?.let { openHeadToHead(player, it, holder.page) }
-            }
-            is HeadToHeadMenuHolder -> when (slot) {
-                BACK_SLOT -> openHistory(player, holder.historyPage)
-                31 -> targets.find(holder.opponentId)?.let { openChallenge(player, it) }
-            }
             is PresetMenuHolder -> when {
                 slot == BACK_SLOT -> openRules(player, holder.draft)
                 else -> holder.presetSlots[slot]?.let { presetSlot ->
@@ -767,12 +765,12 @@ class DuelGuiService internal constructor(
                 }
             }
             is CatalogMenuHolder -> when {
-                slot == BACK_SLOT -> openMain(player)
-                holder.type == CatalogType.KITS && slot == PREVIOUS_SLOT && holder.hasPrevious -> openKits(player, holder.page - 1)
-                holder.type == CatalogType.KITS && slot == NEXT_SLOT && holder.hasNext -> openKits(player, holder.page + 1)
+                slot == BACK_SLOT -> returnToMain(player)
+                slot == PREVIOUS_SLOT && holder.hasPrevious -> openKits(player, holder.page - 1)
+                slot == NEXT_SLOT && holder.hasNext -> openKits(player, holder.page + 1)
             }
             is AdminMenuHolder -> when (slot) {
-                BACK_SLOT -> openMain(player)
+                BACK_SLOT -> returnToMain(player)
                 11 -> openAdminArenas(player)
                 15 -> openRecoveryPlayers(player)
                 29 -> promptArenaName(player)
@@ -1040,14 +1038,11 @@ class DuelGuiService internal constructor(
         }
     }
 
-    private fun historyItem(
+    private fun historyTip(
         player: Player,
         playerId: PlayerId,
         match: RecordedMatch,
-    ): ItemStack {
-        val won = match.wonBy(playerId)
-        val opponentId = match.opponentOf(playerId)
-        val opponentName = match.opponentNameOf(playerId) ?: targets.find(opponentId.value)?.name ?: opponentId.toString().take(8)
+    ): Component {
         val (ownScore, opponentScore) = match.scoreFor(playerId)
         val rules = match.outcome.rules
         val arena =
@@ -1055,16 +1050,10 @@ class DuelGuiService internal constructor(
                 val selection = ArenaSelection(match.outcome.serverId, arenaId)
                 arenaChoices(rules).firstOrNull { it.selection == selection }?.displayName ?: arenaId.value
             } ?: PlainTextComponentSerializer.plainText().serialize(locales.component(player, "menu.history.legacy-arena"))
-        return item(
-            if (won) Material.LIME_DYE else Material.RED_DYE,
-            locales.component(
-                player,
-                if (won) "menu.history.win" else "menu.history.loss",
-                LocaleService.text("player", opponentName),
-            ),
+        return Component.join(JoinConfiguration.newlines(),
             locales.lines(
                 player,
-                "menu.history.entry-lore",
+                "dialog.results.detail",
                 LocaleService.text("score", "$ownScore:$opponentScore"),
                 LocaleService.component("objective", objectiveName(player, rules.objective)),
                 LocaleService.component("loadout", loadoutName(player, rules)),
@@ -1249,9 +1238,6 @@ class DuelGuiService internal constructor(
             locales.component(player, "controller.loadout-kit", LocaleService.component("kit", name))
         } ?: locales.component(player, "controller.loadout-own")
 
-    private fun objectiveItem(player: Player, objective: DuelObjectiveType, material: Material): ItemStack? =
-        item(player, material, "objective.${objective.key}.name", "objective.${objective.key}.description")
-
     private fun kitItem(player: Player, kit: DuelKit): ItemStack {
         val key = "kit.${kit.id.value}"
         val name = kit.localizedName(player, locales)
@@ -1320,14 +1306,9 @@ class DuelGuiService internal constructor(
         frameHolders.clear()
         activeFrames.clear()
         activeContents.clear()
+        dialogs.close()
         if (menuRuntimeDelegate.isInitialized()) menuRuntime.close()
     }
-
-    private fun mainRecoverySlot(player: Player): Int? =
-        if (!sessions.hasPendingRecovery(player)) null else if (player.hasPermission(ADMIN_PERMISSION)) 39 else 40
-
-    private fun mainAdminSlot(player: Player): Int? =
-        if (!player.hasPermission(ADMIN_PERMISSION)) null else if (sessions.hasPendingRecovery(player)) 41 else 40
 
     private fun item(player: Player, material: Material, nameKey: String, loreKey: String? = null, vararg resolvers: LocaleValue): ItemStack =
         style(
@@ -1401,30 +1382,17 @@ class DuelGuiService internal constructor(
     }
 
     private abstract class MenuHolder(val screen: ArcDuelsMenuScreen)
-    private class MainMenuHolder : MenuHolder(ArcDuelsMenuScreen.MAIN)
-    private class TargetMenuHolder(val page: Int, val hasPrevious: Boolean, val hasNext: Boolean) : MenuHolder(ArcDuelsMenuScreen.TARGETS) { val targets = mutableMapOf<Int, DuelTarget>() }
-    private class ObjectiveMenuHolder(val target: DuelTarget) : MenuHolder(ArcDuelsMenuScreen.OBJECTIVES)
     private class LoadoutMenuHolder(val target: DuelTarget, val objective: DuelObjectiveType, val page: Int, val hasPrevious: Boolean, val hasNext: Boolean) : MenuHolder(ArcDuelsMenuScreen.LOADOUTS) { val kits = mutableMapOf<Int, KitId>(); var ownInventorySlot = -1 }
     private class RulesMenuHolder(val draft: DuelDraft) : MenuHolder(ArcDuelsMenuScreen.RULES)
     private class ArenaMenuHolder(val draft: DuelDraft, val page: Int, val hasPrevious: Boolean, val hasNext: Boolean) : MenuHolder(ArcDuelsMenuScreen.ARENAS) {
         val choices = mutableMapOf<Int, ArenaSelection>()
     }
-    private class LeaderboardMenuHolder(val page: Int, val hasPrevious: Boolean, val hasNext: Boolean) : MenuHolder(ArcDuelsMenuScreen.LEADERBOARD)
-    private class HistoryMenuHolder(val page: Int, val hasPrevious: Boolean, val hasNext: Boolean) : MenuHolder(ArcDuelsMenuScreen.HISTORY) {
-        val matches = mutableMapOf<Int, RecordedMatch>()
-    }
-    private class HeadToHeadMenuHolder(val opponentId: UUID, val opponentName: String, val historyPage: Int) : MenuHolder(ArcDuelsMenuScreen.HEAD_TO_HEAD)
     private class PresetMenuHolder(val draft: DuelDraft) : MenuHolder(ArcDuelsMenuScreen.PRESETS) {
         val presetSlots = mutableMapOf<Int, Int>()
         val presets = mutableMapOf<Int, DuelPreset>()
     }
-    private class CatalogMenuHolder(val type: CatalogType, val page: Int = 0, val hasPrevious: Boolean = false, val hasNext: Boolean = false) : MenuHolder(
-        when (type) {
-            CatalogType.MODES -> ArcDuelsMenuScreen.CATALOG_MODES
-            CatalogType.KITS -> ArcDuelsMenuScreen.CATALOG_KITS
-            CatalogType.QUEUE -> ArcDuelsMenuScreen.QUEUE
-        },
-    )
+    private class CatalogMenuHolder(val page: Int, val hasPrevious: Boolean, val hasNext: Boolean) :
+        MenuHolder(ArcDuelsMenuScreen.CATALOG_KITS)
     private class AdminMenuHolder : MenuHolder(ArcDuelsMenuScreen.ADMIN) {
         var replacedByReload = false
     }
@@ -1434,11 +1402,13 @@ class DuelGuiService internal constructor(
     private class RecoveryMenuHolder(val page: Int, val hasPrevious: Boolean, val hasNext: Boolean) : MenuHolder(ArcDuelsMenuScreen.RECOVERY) { val players = mutableMapOf<Int, UUID>() }
     private class PendingArenaName(val expiresAt: Instant)
     private class PendingStake(val draft: DuelDraft, val expiresAt: Instant)
-    private enum class CatalogType { MODES, KITS, QUEUE }
     private enum class MenuBack { MAIN }
     private enum class PresetAvailability { READY, ARENA_MISSING, KIT_MISSING }
 
     private companion object {
+        const val TARGETS_PER_PAGE = 12
+        const val LEADERS_PER_PAGE = 8
+        const val MATCHES_PER_PAGE = 5
         const val MAX_LEADERBOARD_ENTRIES = 100
         const val MAX_HISTORY_ENTRIES = 100
         const val BACK_SLOT = 36
@@ -1496,6 +1466,15 @@ internal class LatestRequestTracker {
 }
 
 private val DuelObjectiveType.key: String get() = name.lowercase().replace("king_of_the_hill", "koth")
+
+private val DuelObjectiveType.icon: Int
+    get() = when (this) {
+        DuelObjectiveType.ELIMINATION -> 0xE18B
+        DuelObjectiveType.KING_OF_THE_HILL -> 0x10A001
+        DuelObjectiveType.SUMO -> 0xE5C5
+        DuelObjectiveType.BOXING -> 0xE5B3
+        DuelObjectiveType.COMBO -> 0xE5C1
+    }
 
 private val DuelObjectiveType.material: Material
     get() =

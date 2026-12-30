@@ -3,6 +3,8 @@
 # list to move that screen without recompiling; it must remain a 45-slot
 # permutation. Materials are configured under gui.items in config.yml and all
 # names/lore (with their placeholders) under lang/*.yml.
+# Main, targets, objectives, results, modes and queue are now native dialogs.
+# Keep their unused layout IDs readable so pre-upgrade configurations still validate.
 menus:
   layouts:
     duel-main: &screen

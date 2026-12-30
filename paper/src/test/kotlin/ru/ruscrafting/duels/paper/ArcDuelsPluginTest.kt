@@ -1018,31 +1018,17 @@ class ArcDuelsPluginTest : StringSpec({
         paper.addReadyDuelsPlayer(plugin, "Opponent")
         player.setLocale(java.util.Locale.ENGLISH)
 
+        val dialogs = DuelDialogFixture(plugin)
         player.performCommand("duel") shouldBe true
-        player.openInventory.topInventory.size shouldBe 45
-        player.openInventory.topInventory.contents.all { it != null } shouldBe true
-        player.openInventory.topInventory.getItem(4)?.type shouldBe Material.PLAYER_HEAD
-        player.openInventory.topInventory.getItem(11)?.type shouldBe Material.NETHERITE_SWORD
-        (12..14).forEach { slot ->
-            player.openInventory.topInventory.getItem(slot)?.type shouldBe Material.GRAY_STAINED_GLASS_PANE
-        }
-        player.openInventory.topInventory.getItem(15)?.type shouldBe Material.PLAYER_HEAD
-        player.openInventory.topInventory.getItem(33)?.type shouldBe Material.GOLD_INGOT
-        player.openInventory.topInventory.contents.filterNotNull().none {
-            it.itemMeta.displayName()?.let(PlainTextComponentSerializer.plainText()::serialize) == "Match history"
-        } shouldBe true
-        val challengeItem = requireNotNull(player.openInventory.topInventory.getItem(11))
-        val challengeName = requireNotNull(challengeItem.itemMeta.displayName())
-        PlainTextComponentSerializer.plainText().serialize(challengeName) shouldBe "Вызвать на дуэль 1 на 1"
-        challengeName.decoration(TextDecoration.ITALIC) shouldBe TextDecoration.State.FALSE
-        challengeItem.plainLore().lineSequence().last() shouldBe "[▶] ЛКМ — Настроить дуэль"
-
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 11)
-        player.openInventory.topInventory.getItem(10)?.type shouldBe Material.PLAYER_HEAD
-        player.openInventory.topInventory.getItem(40)?.type shouldBe Material.GRAY_STAINED_GLASS_PANE
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 10)
-        player.openInventory.topInventory.getItem(13)?.type shouldBe Material.BEACON
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 13)
+        dialogs.screen.id shouldBe "duels.main"
+        dialogs.label("challenge") shouldBe "Дуэль 1 на 1 ›"
+        dialogs.registered("history") shouldBe false
+        dialogs.registered("admin") shouldBe false
+        dialogs.click(player, "challenge")
+        dialogs.screen.id shouldBe "duels.targets"
+        dialogs.click(player, "target_0")
+        dialogs.screen.id shouldBe "duels.objectives"
+        dialogs.click(player, "koth")
         player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BOW
         player.openInventory.topInventory.getItem(4)?.type shouldBe Material.BUNDLE
         requireNotNull(player.openInventory.topInventory.getItem(4)?.itemMeta?.displayName())
@@ -1062,8 +1048,8 @@ class ArcDuelsPluginTest : StringSpec({
 
         player.closeInventory()
         player.performCommand("duel Opponent") shouldBe true
-        player.openInventory.topInventory.getItem(29)?.type shouldBe Material.LEATHER_BOOTS
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 29)
+        dialogs.label("boxing") shouldBe "Боксинг ›"
+        dialogs.click(player, "boxing")
         player.openInventory.topInventory.getItem(10)?.type shouldBe Material.LEATHER_BOOTS
         player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 10)
         player.openInventory.topInventory.getItem(14)?.type shouldBe Material.TARGET
@@ -1078,11 +1064,10 @@ class ArcDuelsPluginTest : StringSpec({
         player.closeInventory()
         player.setLocale(java.util.Locale.forLanguageTag("ru-RU"))
         player.performCommand("duel") shouldBe true
-        PlainTextComponentSerializer.plainText().serialize(requireNotNull(player.openInventory.topInventory.getItem(11)?.itemMeta?.displayName())) shouldBe "Вызвать на дуэль 1 на 1"
+        dialogs.label("challenge") shouldBe "Дуэль 1 на 1 ›"
         player.isOp = true
         player.performCommand("duel") shouldBe true
-        val adminName = requireNotNull(player.openInventory.topInventory.getItem(40)?.itemMeta?.displayName())
-        PlainTextComponentSerializer.plainText().serialize(adminName).contains("Только для администраторов") shouldBe true
+        dialogs.label("admin") shouldBe "Управление ›"
     }
 
     "kit catalog and multiplayer setup derive detailed contents from runtime stacks" {
@@ -1092,8 +1077,9 @@ class ArcDuelsPluginTest : StringSpec({
             paper.addReadyDuelsPlayer(plugin, "GroupMateTwo")
             player.setLocale(java.util.Locale.ENGLISH)
 
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 29)
+            dialogs.click(player, "kits")
             val crossbow = requireNotNull(
                 player.openInventory.topInventory.contents.filterNotNull().firstOrNull { it.type == Material.CROSSBOW },
             )
@@ -1106,8 +1092,9 @@ class ArcDuelsPluginTest : StringSpec({
             catalogTranslations.contains("item.minecraft.arrow") shouldBe true
             catalogLore.contains("×32") shouldBe true
 
+            player.closeInventory()
             player.performCommand("duel") shouldBe true
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 15)
+            dialogs.click(player, "multiplayer")
             player.openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
             requireNotNull(player.openInventory.topInventory.getItem(32)).plainLore().contains("Состав набора") shouldBe true
             player.closeInventory()

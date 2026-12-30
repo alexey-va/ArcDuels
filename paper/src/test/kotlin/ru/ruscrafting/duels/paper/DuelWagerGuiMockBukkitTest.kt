@@ -112,6 +112,16 @@ class DuelWagerGuiMockBukkitTest : StringSpec({
         }
     }
 
+    "revoking access after choosing a kit prevents confirming the wager" {
+        withWagerGui { fixture ->
+            fixture.openRules(slot = 10)
+            fixture.enterStake("12.34")
+            fixture.player.addAttachment(fixture.plugin, "arcduels.use", false)
+            fixture.click(40)
+            fixture.sent shouldBe emptyList()
+        }
+    }
+
     "both locales show exact stake pot and receipt amounts with white coin glyphs" {
         withWagerGui { fixture ->
             for (language in listOf("ru", "en")) {
@@ -138,7 +148,7 @@ class DuelWagerGuiMockBukkitTest : StringSpec({
 })
 
 @Suppress("DEPRECATION")
-private class WagerGuiFixture(val paper: MockBukkitTestRuntime, plugin: ArcDuelsPlugin) {
+private class WagerGuiFixture(val paper: MockBukkitTestRuntime, val plugin: ArcDuelsPlugin) {
     val player = paper.server.addPlayer("StakeOwner")
     private val target = paper.server.addPlayer("StakeOpponent")
     val statistics = InMemoryStatisticsRepository()
@@ -156,20 +166,21 @@ private class WagerGuiFixture(val paper: MockBukkitTestRuntime, plugin: ArcDuels
         admin = mockk(relaxed = true),
         targets = DuelTargetDirectory(plugin, ServerId("duels-1"), null),
         challengeAction = { _, _, rules, _ -> sent += rules },
-        statisticsAction = { _, _ -> },
         clock = clock,
         wagersAvailable = { available },
     )
+
+    private val dialogs = DuelDialogFixture(gui)
 
     init {
         HandlerList.unregisterAll(plugin)
         plugin.server.pluginManager.registerEvents(gui, plugin)
     }
 
-    fun openRules() {
+    fun openRules(slot: Int = 4) {
         gui.openChallenge(player, DuelTarget(target.uniqueId, target.name, ServerId("duels-1"), true))
-        click(11)
-        click(4)
+        dialogs.click(player, "elimination")
+        click(slot)
     }
 
     fun click(slot: Int, type: ClickType = ClickType.LEFT) {

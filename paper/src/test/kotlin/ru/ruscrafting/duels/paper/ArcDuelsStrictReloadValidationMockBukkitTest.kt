@@ -3,11 +3,8 @@ package ru.ruscrafting.duels.paper
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
-import org.bukkit.event.inventory.ClickType
-import org.mockbukkit.mockbukkit.simulate.entity.PlayerSimulation
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import java.io.File
@@ -122,7 +119,9 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
             assertConfigCandidatesRejected(plugin, cases)
 
             val player = paper.addReadyDuelsPlayer(plugin, "GoodGuiViewer")
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
+            dialogs.click(player, "kits")
             player.openInventory.topInventory.getItem(0)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
         }
     }
@@ -138,8 +137,9 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
             assertLastGoodRetained(plugin, "kits")
 
             val player = paper.addReadyDuelsPlayer(plugin, "GoodKitViewer")
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
-            PlayerSimulation(player).simulateInventoryClick(player.openInventory, ClickType.LEFT, 29)
+            dialogs.click(player, "kits")
             player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BLAZE_ROD
             loadouts.writeText(lastGood)
         }
@@ -180,28 +180,28 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
     "locale leaf shapes placeholders and strict MiniMessage reject before replacing last-good" {
         withStrictReloadPlugin { paper, plugin ->
             val locale = File(plugin.dataFolder, "lang/en.yml")
-            editStrictYaml(locale) { set("menu.main.challenge", "<gold>Last-good duel</gold>") }
+            editStrictYaml(locale) { set("dialog.actions.challenge", "<gold>Last-good duel</gold>") }
             installKnownGoodGeneration(plugin)
             val lastGood = locale.readText()
             val cases =
                 listOf(
-                    InvalidScalar("menu.main.challenge") {
-                        set("menu.main.challenge", listOf("<gold>Wrong shape</gold>"))
+                    InvalidScalar("dialog.actions.challenge") {
+                        set("dialog.actions.challenge", listOf("<gold>Wrong shape</gold>"))
                     },
-                    InvalidScalar("menu.main.challenge-lore") {
-                        set("menu.main.challenge-lore", "<gray>Wrong shape</gray>")
+                    InvalidScalar("dialog.results.detail") {
+                        set("dialog.results.detail", "<gray>Wrong shape</gray>")
                     },
-                    InvalidScalar("menu.main.challenge-lore[1]") {
-                        set("menu.main.challenge-lore", listOf("<gray>Valid line</gray>", 7))
+                    InvalidScalar("dialog.results.detail[1]") {
+                        set("dialog.results.detail", listOf("<gray>Valid line</gray>", 7))
                     },
-                    InvalidScalar("menu.main.challenge") {
-                        set("menu.main.challenge", "<gold>Unclosed formatting")
+                    InvalidScalar("dialog.actions.challenge") {
+                        set("dialog.actions.challenge", "<gold>Unclosed formatting")
                     },
-                    InvalidScalar("menu.main.challenge") {
-                        set("menu.main.challenge", "<unknown-value>Undeclared placeholder")
+                    InvalidScalar("dialog.actions.challenge") {
+                        set("dialog.actions.challenge", "<unknown-value>Undeclared placeholder")
                     },
-                    InvalidScalar("menu.main.challenge") {
-                        set("menu.main.challenge", "<player>Placeholder declared for another key")
+                    InvalidScalar("dialog.actions.challenge") {
+                        set("dialog.actions.challenge", "<player>Placeholder declared for another key")
                     },
                 )
 
@@ -214,10 +214,9 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
             locale.writeText(lastGood)
 
             val player = paper.addReadyDuelsPlayer(plugin, "LocaleGood")
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
-            PlainTextComponentSerializer.plainText().serialize(
-                requireNotNull(player.openInventory.topInventory.getItem(11)?.itemMeta?.displayName()),
-            ) shouldBe "Last-good duel"
+            dialogs.label("challenge") shouldBe "Last-good duel"
         }
     }
 
@@ -229,15 +228,15 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
             }
             editStrictYaml(File(plugin.dataFolder, "lang/en.yml")) {
                 set("menu.common.page", "<gray><page>/<pages></gray>")
-                set("menu.main.queue-lore", listOf("<gray><active>/<waiting></gray>"))
+                set("dialog.main.queue", "<gray><active>/<waiting></gray>")
             }
 
             plugin.reloadConfiguration().getOrThrow().generation shouldBe 2L
 
             val player = paper.addReadyDuelsPlayer(plugin, "LocaleValues")
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
-            val queueLore = requireNotNull(player.openInventory.topInventory.getItem(31)?.itemMeta?.lore())
-            queueLore.map(PlainTextComponentSerializer.plainText()::serialize) shouldBe listOf("0/0")
+            dialogs.screen.body.single().text.caption().contains("0/0") shouldBe true
         }
     }
 

@@ -178,6 +178,8 @@ class DuelController(
             challenger.sendMessage(locales.notice(challenger, "controller.failed"))
             return
         }
+        // A plugin can change permissions during InventoryCloseEvent, after the last menu click.
+        if (!challenger.checkDuelAccess(locales)) return
         runCatching { challenges.create(PlayerId(challenger.uniqueId), PlayerId(target.uniqueId), rules, arenaSelection) }
             .onSuccess { challenge ->
                 DuelLog.info(

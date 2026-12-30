@@ -77,7 +77,7 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
                 set("gui.items.background.material", "BLUE_STAINED_GLASS_PANE")
             }
             editYaml(File(plugin.dataFolder, "lang/ru.yml")) {
-                set("menu.main.challenge", "<red>Перезагруженная дуэль</red>")
+                set("dialog.actions.challenge", "<red>Перезагруженная дуэль</red>")
             }
 
             val report = plugin.reloadConfiguration().getOrThrow()
@@ -91,11 +91,11 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
 
             val player = paper.addReadyDuelsPlayer(plugin, "ReloadViewer")
             player.setLocale(java.util.Locale.forLanguageTag("ru-RU"))
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
+            dialogs.label("challenge") shouldBe "Перезагруженная дуэль"
+            dialogs.click(player, "kits")
             player.openInventory.topInventory.getItem(0)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
-            PlainTextComponentSerializer.plainText().serialize(
-                requireNotNull(player.openInventory.topInventory.getItem(11)?.itemMeta?.displayName()),
-            ) shouldBe "Перезагруженная дуэль"
         }
     }
 
@@ -119,7 +119,9 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             plugin.config.getInt("countdown-seconds") shouldBe 1
 
             val player = paper.addReadyDuelsPlayer(plugin, "LastGoodViewer")
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
+            dialogs.click(player, "kits")
             player.openInventory.topInventory.getItem(0)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
         }
     }
@@ -323,8 +325,9 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val host = paper.addReadyDuelsPlayer(plugin, "DraftReloadHost")
             paper.addReadyDuelsPlayer(plugin, "DraftReloadAlpha")
             paper.addReadyDuelsPlayer(plugin, "DraftReloadBravo")
+            val dialogs = DuelDialogFixture(plugin)
             host.performCommand("duel") shouldBe true
-            host.clickReload(15)
+            dialogs.click(host, "multiplayer")
             editYaml(File(plugin.dataFolder, "loadouts.yml")) {
                 set("kits.classic.icon", "BLAZE_ROD")
             }
@@ -337,7 +340,7 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             paper.awaitDuelsCatalogPublication(plugin)
             plugin.hasDeferredConfigurationCatalogs() shouldBe false
             host.performCommand("duel") shouldBe true
-            host.clickReload(15)
+            dialogs.click(host, "multiplayer")
             host.openInventory.topInventory.getItem(32)?.type shouldBe Material.BLAZE_ROD
             plugin.isEnabled shouldBe true
         }
@@ -354,8 +357,9 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             editConfig(plugin) { set("multiplayer.defaults.kit", "aaa_custom") }
             plugin.reloadConfiguration().getOrThrow().catalogsDeferred shouldBe false
             val host = paper.addReadyDuelsPlayer(plugin, "ClosedDraftHost")
+            val dialogs = DuelDialogFixture(plugin)
             host.performCommand("duel") shouldBe true
-            host.clickReload(15)
+            dialogs.click(host, "multiplayer")
             host.openInventory.topInventory.getItem(32)?.type shouldBe Material.BLAZE_ROD
             host.closeInventory()
 
@@ -364,7 +368,7 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             plugin.reloadConfiguration().getOrThrow().catalogsDeferred shouldBe false
 
             host.performCommand("duel") shouldBe true
-            host.clickReload(15)
+            dialogs.click(host, "multiplayer")
             host.openInventory.topInventory.getItem(32)?.type shouldBe Material.DIAMOND_SWORD
         }
     }
@@ -380,10 +384,11 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             plugin.reloadConfiguration().getOrThrow()
             val player = paper.addReadyDuelsPlayer(plugin, "RulesCatalogHost")
             paper.addReadyDuelsPlayer(plugin, "RulesTarget")
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
-            player.clickReload(11)
-            player.clickReload(10)
-            player.clickReload(11)
+            dialogs.click(player, "challenge")
+            dialogs.click(player, "target_0")
+            dialogs.click(player, "elimination")
             player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BLAZE_ROD
             player.clickReload(10)
             player.openInventory.topInventory.getItem(40)?.type shouldBe Material.LIME_CONCRETE
@@ -396,7 +401,7 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             paper.awaitDuelsCatalogPublication(plugin)
             plugin.hasDeferredConfigurationCatalogs() shouldBe false
             player.performCommand("duel RulesTarget") shouldBe true
-            player.clickReload(11)
+            dialogs.click(player, "elimination")
             player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BOW
         }
     }

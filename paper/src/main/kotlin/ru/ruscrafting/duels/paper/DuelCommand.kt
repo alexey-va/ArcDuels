@@ -11,6 +11,16 @@ import ru.ruscrafting.duels.domain.MatchId
 import ru.ruscrafting.duels.domain.ServerId
 import java.util.UUID
 
+private const val USE_PERMISSION = "arcduels.use"
+
+/** Command dispatch already checks this node, but an open menu or delayed rematch can outlive it. */
+internal fun Player.checkDuelAccess(locales: LocaleService): Boolean {
+    if (!isOnline) return false
+    if (hasPermission(USE_PERMISSION)) return true
+    sendMessage(locales.notice(this, "admin.no-permission", LocaleService.text("permission", USE_PERMISSION)))
+    return false
+}
+
 class DuelCommand internal constructor(
     private val controller: DuelController,
     private val gui: DuelGuiService,
@@ -98,7 +108,7 @@ class DuelCommand internal constructor(
         alias: String,
         args: Array<out String>,
     ): List<String> {
-        if (!sender.isDuelConsole() && !sender.hasPermission("arcduels.use")) return emptyList()
+        if (!sender.isDuelConsole() && !sender.hasPermission(USE_PERMISSION)) return emptyList()
         if (args.firstOrNull().equals("debug", true)) return admin.complete(sender, args.toList())
         if (args.size > 1 && args[0].equals("admin", ignoreCase = true)) {
             return admin.complete(sender, args.drop(1))
