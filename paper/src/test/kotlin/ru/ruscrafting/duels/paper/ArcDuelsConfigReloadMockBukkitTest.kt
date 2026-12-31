@@ -5,13 +5,11 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.event.HandlerList
-import org.bukkit.event.inventory.ClickType
-import org.mockbukkit.mockbukkit.entity.PlayerMock
-import org.mockbukkit.mockbukkit.simulate.entity.PlayerSimulation
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import ru.ruscrafting.duels.domain.ChallengeRegistry
@@ -23,12 +21,8 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
     "startup locale loading repairs obsolete values and persists missing bundled keys" {
         withReloadPlugin { _, plugin ->
             val localeFile = File(plugin.dataFolder, "lang/ru.yml")
-            val bundled =
-                requireNotNull(plugin.getResource("lang/ru.yml")).use {
-                    YamlConfiguration.loadConfiguration(InputStreamReader(it, Charsets.UTF_8))
-                }
             editYaml(localeFile) {
-                set("menu.main.challenge", "<#92bed8>Пользовательский вызов</#92bed8>")
+                set("dialog.actions.challenge", "<#92bed8>Пользовательский вызов</#92bed8>")
                 set(
                     "multiplayer.start-failed",
                     "<#c42323>Не удалось начать групповой матч:</#c42323> <#8c8c8c><reason></#8c8c8c>",
@@ -41,7 +35,7 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
 
             repaired.getString("multiplayer.start-failed")?.contains("<reason>") shouldBe false
             repaired.contains("multiplayer.invite-open") shouldBe true
-            repaired.getString("menu.main.challenge") shouldBe
+            repaired.getString("dialog.actions.challenge") shouldBe
                 "<color:#92bed8>Пользовательский вызов</color>"
             PlainTextComponentSerializer.plainText().serialize(
                 locales.componentForLanguage("ru", "multiplayer.start-failed"),
@@ -56,25 +50,29 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
     "startup locale loading restores a missing locale file from the plugin jar" {
         withReloadPlugin { _, plugin ->
             val localeFile = File(plugin.dataFolder, "lang/ru.yml")
+            val bundled =
+                requireNotNull(plugin.getResource("lang/ru.yml")).use {
+                    YamlConfiguration.loadConfiguration(InputStreamReader(it, Charsets.UTF_8))
+                }
             localeFile.delete() shouldBe true
 
             val locales = LocaleService.load(plugin)
 
             localeFile.isFile shouldBe true
-            PlainTextComponentSerializer.plainText().serialize(
-                locales.componentForLanguage("ru", "menu.main.challenge"),
-            ) shouldBe "Вызвать на дуэль 1 на 1"
+            val restored = YamlConfiguration.loadConfiguration(localeFile)
+            restored.getString("dialog.actions.challenge") shouldBe bundled.getString("dialog.actions.challenge")
+            locales.componentForLanguage("ru", "dialog.actions.challenge").caption() shouldContain "1 на 1"
         }
     }
 
-    "valid reload updates runtime locale and GUI without registering listeners again" {
+    "valid reload updates runtime settings and dialog labels without registering listeners again" {
         withReloadPlugin { paper, plugin ->
             val listenerCount = HandlerList.getRegisteredListeners(plugin).size
             editConfig(plugin) {
                 set("countdown-seconds", 0)
                 set("multiplayer.invitation-timeout-seconds", 120L)
                 set("multiplayer.finish-delay-ticks", 5L)
-                set("gui.items.background.material", "BLUE_STAINED_GLASS_PANE")
+                set("gui.history-limit", 42)
             }
             editYaml(File(plugin.dataFolder, "lang/ru.yml")) {
                 set("dialog.actions.challenge", "<red>Перезагруженная дуэль</red>")
@@ -87,6 +85,7 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             plugin.currentRuntimeSettings().countdownSeconds shouldBe 0
             plugin.currentRuntimeSettings().multiplayerInvitationTimeout.seconds shouldBe 120L
             plugin.currentRuntimeSettings().multiplayerFinishDelayTicks shouldBe 5L
+            plugin.currentRuntimeSettings().guiHistoryLimit shouldBe 42
             HandlerList.getRegisteredListeners(plugin).size shouldBe listenerCount
 
             val player = paper.addReadyDuelsPlayer(plugin, "ReloadViewer")
@@ -94,23 +93,42 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
             dialogs.label("challenge") shouldBe "Перезагруженная дуэль"
-            dialogs.click(player, "kits")
-            player.openInventory.topInventory.getItem(0)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+        }
+    }
+
+    "legacy inventory overrides and chat timeout are ignored while current dialog limits still apply" {
+        withReloadPlugin { _, plugin ->
+            val legacyLayouts = File(plugin.dataFolder, "gui-layouts.yml")
+            legacyLayouts.exists() shouldBe false
+            legacyLayouts.writeText("menus: [unterminated")
+            editConfig(plugin) {
+                set("gui.items", false)
+                set("gui.arena-name-input-timeout-seconds", "retired")
+                set("gui.leaderboard-limit", 41)
+            }
+
+            plugin.reloadConfiguration().getOrThrow().generation shouldBe 2L
+            plugin.currentRuntimeSettings().guiLeaderboardLimit shouldBe 41
+            plugin.config.get("gui.items") shouldBe false
+            plugin.config.getString("gui.arena-name-input-timeout-seconds") shouldBe "retired"
+            legacyLayouts.readText() shouldBe "menus: [unterminated"
+
+            editConfig(plugin) { set("gui.leaderboard-limit", 0) }
+            plugin.reloadConfiguration().isFailure shouldBe true
+            plugin.currentConfigGeneration() shouldBe 2L
+            plugin.currentRuntimeSettings().guiLeaderboardLimit shouldBe 41
         }
     }
 
     "invalid candidate keeps the entire last known good generation and surfaces" {
         withReloadPlugin { paper, plugin ->
-            editConfig(plugin) {
-                set("countdown-seconds", 1)
-                set("gui.items.background.material", "BLUE_STAINED_GLASS_PANE")
-            }
+            val localeFile = File(plugin.dataFolder, "lang/ru.yml")
+            editConfig(plugin) { set("countdown-seconds", 1) }
+            editYaml(localeFile) { set("dialog.actions.challenge", "<blue>Прежний вызов</blue>") }
             plugin.reloadConfiguration().getOrThrow().generation shouldBe 2L
 
-            editConfig(plugin) {
-                set("countdown-seconds", 99)
-                set("gui.items.background.material", "RED_STAINED_GLASS_PANE")
-            }
+            editConfig(plugin) { set("countdown-seconds", 99) }
+            editYaml(localeFile) { set("dialog.actions.challenge", "<red>Новый вызов</red>") }
             val rejected = plugin.reloadConfiguration()
 
             rejected.isFailure shouldBe true
@@ -119,10 +137,10 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             plugin.config.getInt("countdown-seconds") shouldBe 1
 
             val player = paper.addReadyDuelsPlayer(plugin, "LastGoodViewer")
+            player.setLocale(java.util.Locale.forLanguageTag("ru-RU"))
             val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
-            dialogs.click(player, "kits")
-            player.openInventory.topInventory.getItem(0)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+            dialogs.label("challenge") shouldBe "Прежний вызов"
         }
     }
 
@@ -328,20 +346,20 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val dialogs = DuelDialogFixture(plugin)
             host.performCommand("duel") shouldBe true
             dialogs.click(host, "multiplayer")
-            editYaml(File(plugin.dataFolder, "loadouts.yml")) {
-                set("kits.classic.icon", "BLAZE_ROD")
-            }
+            addTemporaryKit(File(plugin.dataFolder, "loadouts.yml"))
 
             val report = plugin.reloadConfiguration().getOrThrow()
 
             report.catalogsDeferred shouldBe true
             plugin.hasDeferredConfigurationCatalogs() shouldBe true
-            host.closeInventory()
+            dialogs.click(host, "exit")
             paper.awaitDuelsCatalogPublication(plugin)
             plugin.hasDeferredConfigurationCatalogs() shouldBe false
             host.performCommand("duel") shouldBe true
             dialogs.click(host, "multiplayer")
-            host.openInventory.topInventory.getItem(32)?.type shouldBe Material.BLAZE_ROD
+            dialogs.click(host, "equipment")
+            dialogs.click(host, "kits")
+            dialogs.label("kit_0") shouldBe "Temporary"
             plugin.isEnabled shouldBe true
         }
     }
@@ -349,19 +367,16 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
     "a closed multiplayer draft normalizes a kit removed by an immediate reload" {
         withReloadPlugin { paper, plugin ->
             val loadouts = File(plugin.dataFolder, "loadouts.yml")
-            editYaml(loadouts) {
-                set("kits.aaa_custom.display-name", "<gold>Temporary</gold>")
-                set("kits.aaa_custom.icon", "BLAZE_ROD")
-                set("kits.aaa_custom.items.0", "STONE_SWORD")
-            }
+            addTemporaryKit(loadouts)
             editConfig(plugin) { set("multiplayer.defaults.kit", "aaa_custom") }
             plugin.reloadConfiguration().getOrThrow().catalogsDeferred shouldBe false
             val host = paper.addReadyDuelsPlayer(plugin, "ClosedDraftHost")
+            host.setLocale(java.util.Locale.forLanguageTag("ru-RU"))
             val dialogs = DuelDialogFixture(plugin)
             host.performCommand("duel") shouldBe true
             dialogs.click(host, "multiplayer")
-            host.openInventory.topInventory.getItem(32)?.type shouldBe Material.BLAZE_ROD
-            host.closeInventory()
+            dialogs.screen.body.first().text.caption() shouldContain "Temporary"
+            dialogs.click(host, "exit")
 
             editYaml(loadouts) { set("kits.aaa_custom", null) }
             editConfig(plugin) { set("multiplayer.defaults.kit", "classic") }
@@ -369,40 +384,39 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
 
             host.performCommand("duel") shouldBe true
             dialogs.click(host, "multiplayer")
-            host.openInventory.topInventory.getItem(32)?.type shouldBe Material.DIAMOND_SWORD
+            dialogs.screen.body.first().text.caption() shouldContain "Классика"
         }
     }
 
     "an open 1v1 rules menu pins its kit catalog until the menu closes" {
         withReloadPlugin { paper, plugin ->
             val loadouts = File(plugin.dataFolder, "loadouts.yml")
-            editYaml(loadouts) {
-                set("kits.aaa_custom.display-name", "<gold>Temporary</gold>")
-                set("kits.aaa_custom.icon", "BLAZE_ROD")
-                set("kits.aaa_custom.items.0", "STONE_SWORD")
-            }
+            addTemporaryKit(loadouts)
             plugin.reloadConfiguration().getOrThrow()
             val player = paper.addReadyDuelsPlayer(plugin, "RulesCatalogHost")
+            player.setLocale(java.util.Locale.forLanguageTag("ru-RU"))
             paper.addReadyDuelsPlayer(plugin, "RulesTarget")
             val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
             dialogs.click(player, "challenge")
             dialogs.click(player, "target_0")
             dialogs.click(player, "elimination")
-            player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BLAZE_ROD
-            player.clickReload(10)
-            player.openInventory.topInventory.getItem(40)?.type shouldBe Material.LIME_CONCRETE
+            dialogs.label("kit_0") shouldBe "Temporary"
+            dialogs.click(player, "kit_0")
+            dialogs.screen.id shouldBe "duels.rules"
+            dialogs.registered("send") shouldBe true
 
             editYaml(loadouts) { set("kits.aaa_custom", null) }
             plugin.reloadConfiguration().getOrThrow().catalogsDeferred shouldBe true
             plugin.hasDeferredConfigurationCatalogs() shouldBe true
 
-            player.closeInventory()
+            dialogs.click(player, "exit")
+            dialogs.click(player, "exit")
             paper.awaitDuelsCatalogPublication(plugin)
             plugin.hasDeferredConfigurationCatalogs() shouldBe false
             player.performCommand("duel RulesTarget") shouldBe true
             dialogs.click(player, "elimination")
-            player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BOW
+            dialogs.label("kit_0") shouldBe "Лучник"
         }
     }
 
@@ -413,7 +427,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val kits = KitRegistry.load(plugin)
             val locales = LocaleService.load(plugin)
             val serverNames = ServerDisplayNames.load(plugin.config, plugin.logger::warning)
-            val guiItems = GuiItemCatalog.load(plugin)
             val challenges = ChallengeRegistry(Clock.systemUTC(), runtime.snapshot().settings.challengeTimeout)
             var busy = true
             var catalogReplacementNotifications = 0
@@ -425,7 +438,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
                     kits,
                     locales,
                     serverNames,
-                    guiItems,
                     challenges,
                     afterCatalogReplacement = { catalogReplacementNotifications++ },
                 ) {
@@ -457,9 +469,12 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             kits.fingerprint(ru.ruscrafting.duels.domain.KitId("classic")) shouldBe previousFingerprint
             kits.defaultId() shouldBe ru.ruscrafting.duels.domain.KitId("classic")
 
+            // An obsolete layout edit cannot invalidate a pending catalog or advance its generation.
+            File(plugin.dataFolder, "gui-layouts.yml").writeText("menus: [unterminated")
             busy = false
             reloader.applyDeferredIfIdle() shouldBe true
             reloader.hasDeferredCatalogs() shouldBe false
+            runtime.snapshot().generation shouldBe report.generation
             catalogReplacementNotifications shouldBe 1
             kits.get(ru.ruscrafting.duels.domain.KitId("classic")).icon shouldBe Material.BLAZE_ROD
             kits.fingerprint(ru.ruscrafting.duels.domain.KitId("classic")) shouldNotBe previousFingerprint
@@ -475,7 +490,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val kits = KitRegistry.load(plugin)
             val locales = LocaleService.load(plugin)
             val serverNames = ServerDisplayNames.load(plugin.config, plugin.logger::warning)
-            val guiItems = GuiItemCatalog.load(plugin)
             val challenges = ChallengeRegistry(Clock.systemUTC(), runtime.snapshot().settings.challengeTimeout)
             editConfig(plugin) { set("countdown-seconds", 1) }
             val reloader =
@@ -486,7 +500,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
                     kits,
                     locales,
                     serverNames,
-                    guiItems,
                     challenges,
                     beforeCommit = { editConfig(plugin) { set("countdown-seconds", 2) } },
                 ) {
@@ -511,18 +524,15 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val kits = KitRegistry.load(plugin)
             val locales = LocaleService.load(plugin)
             val serverNames = ServerDisplayNames.load(plugin.config, plugin.logger::warning)
-            val guiItems = GuiItemCatalog.load(plugin)
             val challenges = ChallengeRegistry(Clock.systemUTC(), runtime.snapshot().settings.challengeTimeout)
             editConfig(plugin) { set("countdown-seconds", 1) }
             val loadouts = File(plugin.dataFolder, "loadouts.yml")
             val englishLocale = File(plugin.dataFolder, "lang/en.yml")
             editYaml(loadouts) { set("kits.classic.icon", "GOLDEN_SWORD") }
-            editYaml(englishLocale) { set("menu.main.challenge", "<gold>ABA source A</gold>") }
+            editYaml(englishLocale) { set("dialog.actions.challenge", "<gold>ABA source A</gold>") }
             val sourceA = File(plugin.dataFolder, "config.yml").readText()
             val loadoutsA = loadouts.readText()
             val englishLocaleA = englishLocale.readText()
-            val menus = File(plugin.dataFolder, ArcDuelsMenuLayouts.RESOURCE)
-            val menusA = menus.readText()
             val reloader =
                 ArcDuelsConfigReloader(
                     plugin,
@@ -531,19 +541,16 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
                     kits,
                     locales,
                     serverNames,
-                    guiItems,
                     challenges,
                     afterSourceCapture = {
                         editConfig(plugin) { set("countdown-seconds", 9) }
                         editYaml(loadouts) { set("kits.classic.icon", "BLAZE_ROD") }
-                        editYaml(englishLocale) { set("menu.main.challenge", "<red>ABA source B</red>") }
-                        menus.writeText("menus: { layouts: {} }")
+                        editYaml(englishLocale) { set("dialog.actions.challenge", "<red>ABA source B</red>") }
                     },
                     beforeCommit = {
                         File(plugin.dataFolder, "config.yml").writeText(sourceA)
                         loadouts.writeText(loadoutsA)
                         englishLocale.writeText(englishLocaleA)
-                        menus.writeText(menusA)
                     },
                 ) {
                     idleReloadActivity()
@@ -556,7 +563,7 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             plugin.config.getInt("countdown-seconds") shouldBe 1
             kits.get(ru.ruscrafting.duels.domain.KitId("classic")).icon shouldBe Material.GOLDEN_SWORD
             PlainTextComponentSerializer.plainText().serialize(
-                locales.componentForLanguage("en", "menu.main.challenge"),
+                locales.componentForLanguage("en", "dialog.actions.challenge"),
             ) shouldBe "ABA source A"
             File(plugin.dataFolder, "config.yml").let(YamlConfiguration::loadConfiguration)
                 .getInt("countdown-seconds") shouldBe 1
@@ -570,7 +577,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val kits = KitRegistry.load(plugin)
             val locales = LocaleService.load(plugin)
             val serverNames = ServerDisplayNames.load(plugin.config, plugin.logger::warning)
-            val guiItems = GuiItemCatalog.load(plugin)
             val challenges = ChallengeRegistry(Clock.systemUTC(), runtime.snapshot().settings.challengeTimeout)
             val previousArenaCount = arenas.size()
             val previousKitIcon = kits.get(ru.ruscrafting.duels.domain.KitId("classic")).icon
@@ -584,7 +590,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
                     kits,
                     locales,
                     serverNames,
-                    guiItems,
                     challenges,
                 ) {
                     error("planned activity failure")
@@ -609,7 +614,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val kits = KitRegistry.load(plugin)
             val locales = LocaleService.load(plugin)
             val serverNames = ServerDisplayNames.load(plugin.config, plugin.logger::warning)
-            val guiItems = GuiItemCatalog.load(plugin)
             val challenges = ChallengeRegistry(Clock.systemUTC(), runtime.snapshot().settings.challengeTimeout)
             var busy = true
             val reloader =
@@ -620,7 +624,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
                     kits,
                     locales,
                     serverNames,
-                    guiItems,
                     challenges,
                 ) {
                     idleReloadActivity().copy(reservedArenas = if (busy) 1 else 0)
@@ -647,7 +650,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
             val kits = KitRegistry.load(plugin)
             val locales = LocaleService.load(plugin)
             val serverNames = ServerDisplayNames.load(plugin.config, plugin.logger::warning)
-            val guiItems = GuiItemCatalog.load(plugin)
             val challenges = ChallengeRegistry(Clock.systemUTC(), runtime.snapshot().settings.challengeTimeout)
             var busy = true
             val reloader =
@@ -658,7 +660,6 @@ class ArcDuelsConfigReloadMockBukkitTest : StringSpec({
                     kits,
                     locales,
                     serverNames,
-                    guiItems,
                     challenges,
                 ) {
                     idleReloadActivity().copy(reservedArenas = if (busy) 1 else 0)
@@ -703,8 +704,12 @@ private fun withReloadPlugin(block: (MockBukkitTestRuntime, ArcDuelsPlugin) -> U
     }
 }
 
-private fun PlayerMock.clickReload(slot: Int) =
-    PlayerSimulation(this).simulateInventoryClick(openInventory, ClickType.LEFT, slot)
+private fun addTemporaryKit(loadouts: File) =
+    editYaml(loadouts) {
+        set("kits.aaa_custom.display-name", "<gold>Temporary</gold>")
+        set("kits.aaa_custom.icon", "BLAZE_ROD")
+        set("kits.aaa_custom.items.0", "STONE_SWORD")
+    }
 
 private fun editConfig(
     plugin: ArcDuelsPlugin,

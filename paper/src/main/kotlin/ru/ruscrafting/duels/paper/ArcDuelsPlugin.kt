@@ -12,6 +12,7 @@ import java.nio.file.Files
 import java.io.InputStreamReader
 import ru.arc.observability.RuntimeHealthContribution
 import ru.arc.observability.RuntimeHealthState
+import ru.arc.paper.menu.PaperDialogRuntime
 import ru.arc.paper.network.BackendTransferResult
 import ru.arc.paper.runtime.PaperPluginRuntime
 import ru.arc.paper.runtime.PaperPluginHotload
@@ -143,7 +144,6 @@ open class ArcDuelsPlugin : JavaPlugin() {
     private data class PreparedBootstrap(
         val configuration: YamlConfiguration,
         val locales: LocaleService,
-        val menus: ArcDuelsMenuLayouts,
         val loadouts: YamlConfiguration,
         val bundledLoadouts: YamlConfiguration,
         val arcRedis: YamlConfiguration?,
@@ -166,7 +166,7 @@ open class ArcDuelsPlugin : JavaPlugin() {
         val arcRoot = root.parent.resolve("ARC")
         val arcRedis = listOf(arcRoot.resolve("modules/redis.yml"), arcRoot.resolve("config.yml"))
             .firstOrNull { Files.isRegularFile(it) }?.let { path -> YamlConfiguration().apply { load(path.toFile()) } }
-        return PreparedBootstrap(configuration, LocaleService.prepare(this, configuration), ArcDuelsMenuLayouts.load(this),
+        return PreparedBootstrap(configuration, LocaleService.prepare(this, configuration),
             loadouts, bundled("loadouts.yml"), arcRedis)
     }
 
@@ -179,19 +179,11 @@ open class ArcDuelsPlugin : JavaPlugin() {
         server.pluginManager.disablePlugin(this)
     }
 
-    /** Captures immutable scalar paths on Paper; YAML encoding, atomic commit and readback are worker-only. */
-    private fun persistConfiguration(): CompletableFuture<Unit> {
+    /** The command captures pending edits on Paper. Encoding, atomic commit and readback are worker-only. */
+    private fun persistConfiguration(snapshot: Map<String, Any>): CompletableFuture<DuelConfigWrite> {
         check(server.isPrimaryThread)
         val root = dataFolder.toPath()
-        val snapshot = config.getValues(true).filterValues { it !is org.bukkit.configuration.ConfigurationSection }
-            .mapValues { (_, value) -> if (value is List<*>) value.toList() else value }
-        return worker.submit {
-            val text = YamlConfiguration().apply { snapshot.forEach(::set) }.saveToString()
-            ru.arc.persistence.AtomicFileStore(root, java.nio.file.Path.of("config.yml"), 8L * 1024 * 1024,
-                { value: String -> value.toByteArray(Charsets.UTF_8) }, { bytes -> bytes.toString(Charsets.UTF_8) },
-                { value -> YamlConfiguration().loadFromString(value) }).write(text)
-            Unit
-        }
+        return worker.submit { persistDuelConfiguration(root, snapshot) }
     }
 
     /** Only cached native profiles are read on Paper; exact missing UUIDs use bounded worker NBT IO. */
@@ -296,8 +288,6 @@ open class ArcDuelsPlugin : JavaPlugin() {
         val locales = prepared.locales
         val serverNames = ServerDisplayNames.load(config, logger::warning)
         serverNames.display(serverId)
-        val guiItems = GuiItemCatalog.load(config)
-        val menuLayouts = prepared.menus
         val statistics = persistence.statistics
         val money = persistence.wagers?.let { store ->
             DuelWagerService(
@@ -503,6 +493,7 @@ open class ArcDuelsPlugin : JavaPlugin() {
                 wagersReady = { money?.available == true },
             )
         lifecycle.own(controller)
+        val dialogs = PaperDialogRuntime(this)
         lateinit var gui: DuelGuiService
         val multiplayerGui =
             MultiplayerGuiService(
@@ -521,11 +512,8 @@ open class ArcDuelsPlugin : JavaPlugin() {
                 transfer = transfer,
                 playerDataReady = playerDataSync::isReady,
                 runtimeSettings = { liveRuntime.snapshot().settings },
-                guiItems = guiItems,
-                menuLayouts = menuLayouts,
-            ) { player ->
-                gui.returnToMain(player)
-            }
+                dialogs = dialogs,
+            )
         lifecycle.own(multiplayerGui)
         var publishArenaStatus: () -> Unit = {}
         val reloader =
@@ -536,14 +524,9 @@ open class ArcDuelsPlugin : JavaPlugin() {
                 kits = kits,
                 locales = locales,
                 serverNames = serverNames,
-                guiItems = guiItems,
                 challenges = challenges,
                 afterCatalogReplacement = { publishArenaStatus() },
                 publishConfiguration = { preparedConfiguration = it },
-                commitMenus = { candidate ->
-                    multiplayerGui.replaceMenus(candidate)
-                    gui.replaceMenus(candidate)
-                },
                 activity = {
                     ArcDuelsReloadActivity(
                         reservedArenas = arenas.reservedCount(),
@@ -612,8 +595,7 @@ open class ArcDuelsPlugin : JavaPlugin() {
                     network.arenas?.choices(rules, rules.kitId?.let(kits::fingerprint)) ?: arenas.choices(serverId, rules)
                 },
                 multiplayerAction = multiplayerGui::open,
-                guiItems = guiItems,
-                menuLayouts = menuLayouts,
+                dialogs = dialogs,
                 runtimeSettings = { liveRuntime.snapshot().settings },
                 startupServerId = serverId,
                 wagersAvailable = { money?.available == true },

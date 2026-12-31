@@ -2,9 +2,7 @@ package ru.ruscrafting.duels.paper
 
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import org.bukkit.Material
 import org.bukkit.configuration.MemoryConfiguration
-import org.bukkit.inventory.Inventory
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import ru.ruscrafting.duels.domain.MultiplayerMatchState
@@ -28,31 +26,27 @@ class ArcDuelsRuntimePolicyMockBukkitTest : StringSpec({
                 runtimeSettings = { settings },
             ).use { harness ->
                 val gui = harness.registerGui(clock = clock)
-                val host = harness.players.first()
+                val host = harness.players.first().apply { setLocale(java.util.Locale.ENGLISH) }
 
                 gui.open(host)
-                host.click(10)
-                host.click(11)
-                host.click(34)
-                host.openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                harness.invitePair(host)
+                harness.has(host, "cancel") shouldBe true
 
                 // Changing the live value cannot move the already advertised deadline.
                 settings = settings.copy(multiplayerInvitationTimeout = Duration.ofSeconds(6))
                 paper.performTicks(99)
-                host.openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                harness.has(host, "cancel") shouldBe true
                 clock.advance(Duration.ofSeconds(5))
                 paper.performTicks(1)
-                (host.openInventory.topInventory as Inventory?) shouldBe null
+                harness.dialogs.current(host) shouldBe null
 
                 gui.open(host)
-                host.click(10)
-                host.click(11)
-                host.click(34)
+                harness.invitePair(host)
                 paper.performTicks(100)
-                host.openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                harness.has(host, "cancel") shouldBe true
                 clock.advance(Duration.ofSeconds(6))
                 paper.performTicks(20)
-                (host.openInventory.topInventory as Inventory?) shouldBe null
+                harness.dialogs.current(host) shouldBe null
                 gui.close()
             }
         }
@@ -114,12 +108,12 @@ class ArcDuelsRuntimePolicyMockBukkitTest : StringSpec({
                 )
             multiplayerHarness(paper, runtimeSettings = { settings }).use { harness ->
                 val gui = harness.registerGui()
-                val host = harness.players.first()
+                val host = harness.players.first().apply { setLocale(java.util.Locale.ENGLISH) }
 
                 gui.open(host)
-                host.openInventory.topInventory.getItem(28)?.type shouldBe Material.YELLOW_WOOL
-                host.openInventory.topInventory.getItem(30)?.type shouldBe Material.BUNDLE
-                host.openInventory.topInventory.getItem(32)?.type shouldBe Material.DIAMOND_SWORD
+                harness.body(host).contains("three teams") shouldBe true
+                harness.body(host).contains("Your kit") shouldBe true
+                harness.body(host).contains("Classic") shouldBe true
 
                 settings =
                     settings.copy(
@@ -127,17 +121,18 @@ class ArcDuelsRuntimePolicyMockBukkitTest : StringSpec({
                         multiplayerDefaultKitPolicy = MultiplayerKitPolicy.SHARED,
                     )
                 gui.open(host)
-                host.openInventory.topInventory.getItem(28)?.type shouldBe Material.YELLOW_WOOL
-                host.openInventory.topInventory.getItem(30)?.type shouldBe Material.BUNDLE
-                host.openInventory.topInventory.getItem(32)?.type shouldBe Material.DIAMOND_SWORD
+                harness.body(host).contains("three teams") shouldBe true
+                harness.body(host).contains("Your kit") shouldBe true
+                harness.body(host).contains("Classic") shouldBe true
 
-                host.click(36)
+                harness.click(host, "exit")
+                gui.activeFlowCount() shouldBe 0
                 harness.plugin.config.set("multiplayer.defaults.kit", "axe")
                 harness.kits.replaceWith(KitRegistry.loadCandidate(harness.plugin, harness.plugin.config))
                 gui.open(host)
-                host.openInventory.topInventory.getItem(28)?.type shouldBe Material.TNT
-                host.openInventory.topInventory.getItem(30)?.type shouldBe Material.CHEST
-                host.openInventory.topInventory.getItem(32)?.type shouldBe Material.DIAMOND_AXE
+                harness.body(host).contains("free-for-all") shouldBe true
+                harness.body(host).contains("Shared kit") shouldBe true
+                harness.body(host).contains("Axe and shield") shouldBe true
                 gui.close()
             }
         }

@@ -22,7 +22,7 @@ committed, checksum-verified recovery snapshot.
 
 Reusable infrastructure is owned by arc-core: typed network identifiers,
 bounded Redis codecs and origin/replay handling, Bungee transfer, scoped
-teleports, complete Paper player state, config-driven Paper menus, and the shared MockBukkit test runtime.
+teleports, complete Paper player state, native Paper dialogs, and the shared MockBukkit test runtime.
 ArcDuels keeps duel state machines and its MySQL schema; it does not fork those
 cross-plugin mechanisms.
 
@@ -57,7 +57,7 @@ This repository is under active development. The first vertical slice targets:
   movement packets before combat begins;
 - bounded arenas with per-arena loadout and objective compatibility, scoped
   internal teleports and protected player inventories;
-- FIFO waiting for a free arena and in-game `/duels admin` GUI and commands;
+- FIFO waiting for a free arena and in-game `/duels admin` editor and commands;
 - console-only `/duel debug` and admin-only `/duel admin qa` bot readback of server,
   player/match, health, boundary, recovery, and arena state;
 - an explicit per-node player-data synchronization policy (`AUTO`, `HUSKSYNC`, or `NONE`);
@@ -73,8 +73,8 @@ This repository is under active development. The first vertical slice targets:
   20 HP cap for controlled kit matches without changing own-inventory health;
 - real KOTH capture zones with contested progress, particles, action bars, and
   objective-compatible arena allocation;
-- resource-pack-neutral GUI roles with optional production ItemsAdder
-  material/CustomModelData overlays.
+- native Paper dialogs for challenges, group invitations, results and arena management,
+  with ARC icons, action frames, localized forms and a shared Back history.
 - interactive player names in chat: hover for current duel statistics and click
   to open that player's challenge setup.
 - complete match history with head-to-head records, exact-arena rematches, and

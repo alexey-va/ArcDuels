@@ -1,244 +1,16 @@
 identity: '<#32d6ff>⚔</#32d6ff> '
 
 menu:
-  common:
-    back: '<gold>Back</gold>'
-    previous: '<gold>Previous page</gold>'
-    next: '<gold>Next page</gold>'
-    page: '<gray>Page <yellow><page></yellow> of <yellow><pages></yellow></gray>'
-    enabled: '<green>Enabled</green>'
-    disabled: '<red>Disabled</red>'
-    unavailable: '<gray>Unavailable</gray>'
-    configured: '<green>Ready</green>'
-    missing: '<red>Missing</red>'
-  main:
-    title: '<dark_gray>Duels</dark_gray>'
-    challenge: '<gold>Challenge to a 1v1 duel</gold>'
-    challenge-lore: ['<#e6fff3>You and one opponent.</#e6fff3>', '<#e6fff3>Choose the objective, loadout, and rules.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Configure the duel</#e6fff3>']
-    queue: '<gold>Arenas and queue</gold>'
-    queue-lore: ['<gray>Busy arenas:</gray> <yellow><active></yellow>', '<gray>Waiting pairs:</gray> <yellow><waiting></yellow>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open status</#e6fff3>']
-    leaderboard: '<gold>Leaderboard</gold>'
-    leaderboard-lore: ['<#e6fff3>Network-wide player ranking</#e6fff3>', '<#e6fff3>across all servers.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open leaderboard</#e6fff3>']
-    modes: '<gold>Game modes</gold>'
-    modes-lore: ['<#e6fff3>Classic, king of the hill, sumo,</#e6fff3>', '<#e6fff3>boxing, and combo.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Browse modes</#e6fff3>']
-    multiplayer: '<gold>Challenge to a group match</gold>'
-    multiplayer-lore: ['<#e6fff3>3 to 12 players across the network:</#e6fff3>', '<#e6fff3>free-for-all or 2–3 teams.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Build a group match</#e6fff3>']
-    kits: '<gold>Loadout kits</gold>'
-    kits-lore: ['<#e6fff3>Ready-made equipment for a match.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Browse kits</#e6fff3>']
-    stats: '<gold>My statistics</gold>'
-    stats-lore: ['<#e6fff3>Rating, wins, and streaks.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — View statistics</#e6fff3>']
-    history: '<gold>Match history</gold>'
-    history-lore: ['<#e6fff3>Recent results and head-to-head</#e6fff3>', '<#e6fff3>records with your opponents.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open history</#e6fff3>']
-    help: '<gold>How duels work</gold>'
-    help-lore: ['<#e6fff3>Rules and inventory protection.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open help</#e6fff3>']
-    recovery: '<gold>Retrieve your items</gold>'
-    recovery-lore: ['<#e6fff3>An unfinished recovery is available.</#e6fff3>', '<#e6fff3>It will be applied after player data</#e6fff3>', '<#e6fff3>has finished loading.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Start recovery</#e6fff3>']
-    admin: '<gold>Administrators only · Manage duels</gold>'
-    admin-lore: ['<#e6fff3>Arenas, locations, bounds,</#e6fff3>', '<#e6fff3>and player recovery.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open management</#e6fff3>']
-  targets:
-    title: '<dark_gray>Opponent · <page>/<pages></dark_gray>'
-    player: '<gold><player></gold>'
-    player-lore: ['<gray>Server:</gray> <white><server></white>', '<#e6fff3>This player is available.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Choose an objective</#e6fff3>']
-    empty: '<red>No available players</red>'
-  objectives:
-    title: '<dark_gray>Objective · <player></dark_gray>'
-  loadouts:
-    title: '<dark_gray>Loadout</dark_gray>'
-    own: '<gold>Own inventory</gold>'
-    own-lore: ['<#e6fff3>Each player uses their own items.</#e6fff3>', '<#e6fff3>Your state is protected before teleport</#e6fff3>', '<#e6fff3>and restored after the match.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select</#e6fff3>']
-    controlled-missing: '<red>The required <kit> kit is not configured</red>'
-    kit-hint: ['', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select this kit</#e6fff3>']
-  rules:
-    title: '<dark_gray>Rules · <player></dark_gray>'
-    ranked: '<gold>Ranked match</gold>'
-    ranked-lore: ['<gray>State:</gray> <state>', '<gray>Available only with an identical kit.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Toggle</#e6fff3>']
-    best-of: '<gold>Format: BO<value></gold>'
-    best-of-lore: ['<gray>First to one, two, or three round wins.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — BO1 → BO3 → BO5</#e6fff3>']
-    sudden-death: '<gold>Sudden death: <seconds>s</gold>'
-    sudden-death-lore: ['<gray>Both players receive Wither after the timer.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Change the timer</#e6fff3>']
-    projectiles: '<gold>Projectiles</gold>'
-    projectiles-lore: ['<gray>State:</gray> <state>', '<gray>Bows, crossbows, and tridents.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Toggle</#e6fff3>']
-    consumables: '<gold>Consumables</gold>'
-    consumables-lore: ['<gray>State:</gray> <state>', '<gray>Food, potions, and golden apples.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Toggle</#e6fff3>']
-    pearls: '<gold>Ender pearls</gold>'
-    pearls-lore: ['<gray>State:</gray> <state>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Toggle</#e6fff3>']
-    regeneration: '<gold>Natural regeneration</gold>'
-    regeneration-lore: ['<gray>State:</gray> <state>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Toggle</#e6fff3>']
-    capture: '<gold>Hill capture: <seconds>s</gold>'
-    capture-lore: ['<gray>Required uncontested hold time.</gray>', '<gray>Progress pauses while contested.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Change the timer</#e6fff3>']
-    hit-target: '<gold>Target: <hits> hits</gold>'
-    hit-target-lore: ['<gray>The round ends when a player is first</gray>', '<gray>to reach the selected hit target.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Change target</#e6fff3>']
-    arena-auto: '<gold>Arena: automatic</gold>'
-    arena-auto-lore: ['<gray>Choose a compatible arena with</gray>', '<gray>the shortest queue across the network.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Choose manually</#e6fff3>']
-    arena-selected: '<gold>Arena: <arena></gold>'
-    arena-selected-lore: ['<gray>Server:</gray> <server>', '<gray>This challenge is pinned to the arena.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Change selection</#e6fff3>']
-    presets: '<gold>Saved setups</gold>'
-    presets-lore: ['<gray>Optional shortcuts for rules you use often.</gray>', '<gray>The normal setup flow stays unchanged.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open saved setups</#e6fff3>']
-    confirm: '<green>Send challenge</green>'
-    confirm-lore: ['<#e6fff3>All match options are ready.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Confirm</#e6fff3>']
-    stake: '<gold>Stake: <stake></gold>'
-    stake-free: '<gold>No money stake</gold>'
-    stake-lore:
-      - ''
-      - '<#e6fff3>Both players contribute the same amount.</#e6fff3>'
-      - ''
-      - '<#b8b8b8>Each player pays:</#b8b8b8> <gold><stake></gold>'
-      - '<#b8b8b8>Series winner receives:</#b8b8b8> <gold><pot></gold>'
-      - ''
-      - '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Enter amount</#e6fff3>'
-      - '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Right click</#2bba43><#e6fff3> — Remove stake</#e6fff3>'
-    stake-free-lore:
-      - ''
-      - '<#e6fff3>A duel without charging any coins.</#e6fff3>'
-      - '<#e6fff3>You can set an equal stake for both players.</#e6fff3>'
-      - ''
-      - '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Enter amount</#e6fff3>'
-    stake-unavailable-lore:
-      - ''
-      - '<#e6fff3>Money stakes are currently unavailable.</#e6fff3>'
-      - '<#b8b8b8>Selected stake:</#b8b8b8> <gold><stake></gold>'
-      - ''
-      - '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Right click</#2bba43><#e6fff3> — Play without a stake</#e6fff3>'
-    confirm-wager: '<green>Send challenge · <stake></green>'
-    confirm-wager-lore:
-      - ''
-      - '<#e6fff3>If your opponent accepts,</#e6fff3>'
-      - '<#e6fff3>each player pays <gold><stake></gold> before combat.</#e6fff3>'
-      - ''
-      - '<#b8b8b8>Winner of the full series:</#b8b8b8> <gold><pot></gold>'
-      - '<#e6fff3>Cancellation before combat refunds stakes.</#e6fff3>'
-      - '<#e6fff3>Surrendering or quitting during combat loses.</#e6fff3>'
-      - ''
-      - '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Agree and send</#e6fff3>'
-    confirm-unavailable: '<#ffb347>Stake unavailable</#ffb347>'
-    confirm-unavailable-lore:
-      - ''
-      - '<#e6fff3>A staked challenge cannot be sent right now.</#e6fff3>'
-      - '<#e6fff3>Remove the stake to play for free.</#e6fff3>'
-  arenas:
-    title: '<dark_gray>Choose arena</dark_gray>'
-    auto: '<gold>Automatic selection</gold>'
-    auto-lore: ['<gray>Prefer an available arena</gray>', '<gray>with the shortest queue.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select</#e6fff3>']
-    entry: '<gold><arena></gold>'
-    entry-lore: ['<gray>Server:</gray> <server>', '<gray>Status:</gray> <state>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Pin this arena</#e6fff3>']
-    available: '<green>available</green>'
-    busy: '<yellow>busy — the fight will queue</yellow>'
-    empty: '<red>No compatible arenas are live</red>'
-    empty-lore: ['<gray>You may keep automatic selection:</gray>', '<gray>an arena is resolved when accepted.</gray>']
-  leaderboard:
-    loading: '<gray>Loading the global leaderboard…</gray>'
-    title: '<dark_gray>Leaders · <page>/<pages></dark_gray>'
-    entry: '<gold>#<position> · <player></gold>'
-    entry-lore: ['<gray>Rating:</gray> <yellow><rating></yellow>', '<gray>Wins:</gray> <green><wins></green>', '<gray>Losses:</gray> <red><losses></red>']
-    empty: '<gray>No matches yet</gray>'
   history:
-    loading: '<gray>Loading match history…</gray>'
-    title: '<dark_gray>History · <page>/<pages></dark_gray>'
-    empty: '<gold>No completed matches yet</gold>'
-    empty-lore: ['<gray>Your duel results will appear here.</gray>']
-    win: '<green>Victory</green> <dark_gray>·</dark_gray> <white><player></white>'
-    loss: '<red>Defeat</red> <dark_gray>·</dark_gray> <white><player></white>'
-    entry-lore: ['<gray>Score:</gray> <white><score></white>  <gray>Format:</gray> <white>BO<bestof></white>', '<gray>Mode:</gray> <objective>', '<gray>Loadout:</gray> <loadout>  <ranked>', '<gray>Arena:</gray> <white><arena></white>', '<gray>Server:</gray> <server>', '<gray>Finished:</gray> <white><time></white>', '<gray>Result:</gray> <reason>', '<gray>Rating after:</gray> <aqua><rating></aqua>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open head-to-head record</#e6fff3>']
     legacy-arena: 'legacy arena'
     reason:
       elimination: '<white>elimination</white>'
       objective: '<white>objective completed</white>'
       forfeit: '<white>forfeit</white>'
       disconnect: '<white>disconnect</white>'
-  h2h:
-    title: '<dark_gray>Against <player></dark_gray>'
-    you: '<gold>You</gold>'
-    opponent: '<gold><player></gold>'
-    player-lore: ['<gray>Wins in this pairing:</gray> <green><wins></green>']
-    matches: '<gold><matches> matches</gold>'
-    matches-lore: ['<gray>Your wins:</gray> <green><first></green>', '<gray>Opponent wins:</gray> <red><second></red>']
-    offline: '<gray>Opponent is offline</gray>'
-    offline-lore: ['<gray>You can challenge them when they return.</gray>']
-    challenge: '<green>Challenge <player></green>'
-    challenge-lore: ['<gray>Open the usual duel setup.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Choose rules</#e6fff3>']
-  presets:
-    loading: '<gray>Loading saved setups…</gray>'
-    title: '<dark_gray>Saved setups</dark_gray>'
-    empty: '<gold>Slot <slot> · Empty</gold>'
-    empty-lore: ['<gray>Save the current rules here.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Save</#e6fff3>']
-    auto-arena: 'automatic selection'
-    entry: '<gold>Setup <slot></gold>'
-    entry-lore: ['<gray>Mode:</gray> <objective>', '<gray>Loadout:</gray> <loadout>', '<gray>Format:</gray> <white>BO<bestof></white>', '<gray>Arena:</gray> <white><arena></white>', '<gray>Status:</gray> <state>', '']
-    ready: '<green>Ready</green>'
-    arena-missing: '<yellow>Saved arena is unavailable</yellow>'
-    kit-missing: '<red>Saved kit is unavailable</red>'
-    ready-actions: ['<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Apply</#e6fff3>', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Shift + left click</#2bba43><#e6fff3> — Overwrite</#e6fff3>', '<#8c8c8c>[<#c42323>▶</#c42323>]</#8c8c8c> <#c42323>Shift + right click</#c42323><#e6fff3> — Delete</#e6fff3>']
-    arena-missing-actions: ['<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Right click</#2bba43><#e6fff3> — Apply with automatic arena</#e6fff3>', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Shift + left click</#2bba43><#e6fff3> — Overwrite</#e6fff3>', '<#8c8c8c>[<#c42323>▶</#c42323>]</#8c8c8c> <#c42323>Shift + right click</#c42323><#e6fff3> — Delete</#e6fff3>']
-    kit-missing-actions: ['<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Shift + left click</#2bba43><#e6fff3> — Overwrite</#e6fff3>', '<#8c8c8c>[<#c42323>▶</#c42323>]</#8c8c8c> <#c42323>Shift + right click</#c42323><#e6fff3> — Delete</#e6fff3>']
-    kit-unavailable: '<red>This setup references a kit that is no longer available.</red>'
-    arena-unavailable: '<yellow>This setup references an unavailable arena. Right click to use automatic selection.</yellow>'
-    saved: '<green>Setup <slot> saved.</green>'
-    deleted: '<gray>Setup <slot> deleted.</gray>'
-  modes:
-    title: '<dark_gray>Game modes</dark_gray>'
   kits:
-    title: '<dark_gray>Loadout kits</dark_gray>'
     contents: '<#fff4d6>Kit contents</#fff4d6>'
-    unbreakable: '<dark_gray>unbreakable</dark_gray>'
-  queue:
-    title: '<dark_gray>Arenas and queue</dark_gray>'
-    active: '<gold>Busy arenas: <active></gold>'
-    active-lore: ['<gray>Number of arenas currently reserved.</gray>']
-    waiting: '<gold>Waiting pairs: <waiting></gold>'
-    waiting-lore: ['<gray>Pairs receive compatible arenas in queue order.</gray>']
-  admin:
-    title: '<dark_gray>Manage duels</dark_gray>'
-    arenas: '<gold>Arenas</gold>'
-    arenas-lore: ['<gray>Created:</gray> <yellow><arenas></yellow>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open arena list</#e6fff3>']
-    status: '<gold>Status</gold>'
-    status-lore: ['<gray>Server:</gray> <server>', '<gray>Enabled arenas:</gray> <yellow><arenas></yellow>', '<gray>Active matches:</gray> <yellow><active></yellow>', '<gray>Waiting pairs:</gray> <yellow><waiting></yellow>', '<gray>Pending recoveries:</gray> <#ffb347><recoveries></#ffb347>']
-    recovery: '<gold>Player recovery</gold>'
-    recovery-lore: ['<gray>Online players:</gray> <yellow><players></yellow>', '<gray>Check for a retained snapshot</gray>', '<gray>and restore the player safely.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Choose a player</#e6fff3>']
-    create: '<gold>Create arena</gold>'
-    create-lore: ['<#e6fff3>Enter the arena id in chat.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Start creation</#e6fff3>']
-    reload: '<gold>Reload configuration</gold>'
-    reload-lore: ['<#e6fff3>Validate and apply settings, text,</#e6fff3>', '<#e6fff3>menus, arenas, and kits.</#e6fff3>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Reload</#e6fff3>']
-    create-prompt: '<gray>Type the new arena id in chat.</gray> <yellow>Use letters, numbers, _ or -.</yellow> <gray>Type</gray> <white>cancel</white> <gray>to stop.</gray>'
-    create-cancelled: '<gray>Arena creation cancelled.</gray>'
-    create-timeout: '<gray>Arena id input timed out.</gray>'
-  admin-arenas:
-    title: '<dark_gray>Arenas · <page>/<pages></dark_gray>'
-    entry: '<gold><arena></gold>'
-    entry-lore: ['<gray>State:</gray> <state>', '<gray>Spawn 1:</gray> <spawn1>  <gray>Spawn 2:</gray> <spawn2>', '<gray>Corner 1:</gray> <corner1>  <gray>Corner 2:</gray> <corner2>', '<gray>Hill:</gray> <hill>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Open editor</#e6fff3>']
-    empty: '<gold>No arenas created</gold>'
-    empty-lore: ['<gray>Go back and create the first arena.</gray>']
-  admin-arena:
-    title: '<dark_gray>Arena · <arena></dark_gray>'
-    overview: '<gold><arena></gold>'
-    overview-lore: ['<gray>State:</gray> <state>', '<gray>Changing any point disables the arena</gray>', '<gray>until it passes validation again.</gray>']
-    spawn1: '<gold>Spawn point 1</gold>'
-    spawn2: '<gold>Spawn point 2</gold>'
-    lobby: '<gold>Post-match lobby</gold>'
-    corner1: '<gold>Bounds corner 1</gold>'
-    corner2: '<gold>Bounds corner 2</gold>'
-    point-lore: ['<gray>Current:</gray> <yellow><value></yellow>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Save current position</#e6fff3>']
-    hill: '<gold>Hill objective</gold>'
-    hill-lore: ['<gray>Current:</gray> <yellow><value></yellow>', '<gray>Radius 3.5, height 3 blocks.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Save current position</#e6fff3>']
-    loadouts: '<gold>Arena loadouts</gold>'
-    loadouts-lore: ['<gray>Allowed:</gray> <loadout>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Cycle policy</#e6fff3>']
-    loadouts-all: '<white>own inventory and kits</white>'
-    loadouts-own_inventory: '<white>own inventory only</white>'
-    loadouts-kit: '<white>kits only</white>'
-    objectives: '<gold>Combat modes</gold>'
-    objectives-lore: ['<gray>Allow only modes that fit this</gray>', '<gray>arena’s geometry and purpose.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Configure modes</#e6fff3>']
-    enable: '<green>Validate and enable</green>'
-    enable-lore: ['<gray>Validate the world, points, bounds, hill,</gray>', '<gray>and separation from every other arena.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Enable arena</#e6fff3>']
-    disable: '<red>Disable arena</red>'
-    disable-lore: ['<gray>New matches will no longer use this arena.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Disable</#e6fff3>']
-  admin-objectives:
-    title: '<dark_gray>Modes · <arena></dark_gray>'
-    entry: '<objective>'
-    entry-lore: ['<gray>State:</gray> <state>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Toggle</#e6fff3>']
-    required: '<red>An arena must keep at least one combat mode enabled.</red>'
-  admin-recovery:
-    title: '<dark_gray>Player recovery · <page>/<pages></dark_gray>'
-    player: '<gold><player></gold>'
-    player-lore: ['<gray>Check this player for a pending snapshot.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Start safe recovery</#e6fff3>']
+    unbreakable: '<#e8dfd2>unbreakable</#e8dfd2>'
 
 wager:
   free: '<#e6fff3>no stake</#e6fff3>'
@@ -262,34 +34,18 @@ wager:
     <#e6fff3>Surrendering or quitting during combat loses.</#e6fff3>
   paid: '<#2bba43>Series prize received:</#2bba43> <gold><amount></gold>'
   refunded: '<#2bba43>Stake refunded:</#2bba43> <gold><amount></gold>'
-  input-prompt: |-
-    <#e6fff3>Stake in chat: <white>0.01💰</white> to <gold><maximum></gold>.</#e6fff3>
-    <#e6fff3>Up to two decimal places, dot or comma.</#e6fff3>
-    <#e6fff3><white>0💰</white> means no stake.</#e6fff3>
-    <#e6fff3>Cancel: <white>cancel</white> or <white>/duel cancel</white>. Time: <white><seconds> s</white>.</#e6fff3>
-  input-invalid: |-
-    <#ffb347>Enter an amount from <white>0💰</white> to <gold><maximum></gold>.</#ffb347>
-    <#e6fff3>Use up to two decimal places.</#e6fff3>
-    <#e6fff3>Try again or type <white>cancel</white>.</#e6fff3>
-  input-cancelled: '<#e6fff3>Input cancelled. Your previous stake is unchanged.</#e6fff3>'
-  input-timeout: '<#e6fff3>Input timed out. Your previous stake is unchanged.</#e6fff3>'
 
 objective:
   elimination:
     name: '<gold>Elimination</gold>'
-    description: ['<gray>Defeat your opponent in direct combat.</gray>', '<gray>Leaving arena bounds is a loss.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select objective</#e6fff3>']
   koth:
     name: '<gold>King of the hill</gold>'
-    description: ['<gray>Hold the marked arena objective.</gray>', '<gray>Capture pauses while opponents contest it.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select objective</#e6fff3>']
   sumo:
     name: '<gold>Sumo</gold>'
-    description: ['<gray>Damage is disabled: knock your opponent</gray>', '<gray>outside the safe arena bounds.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select objective</#e6fff3>']
   boxing:
     name: '<gold>Boxing</gold>'
-    description: ['<gray>Be first to land the selected number of hits.</gray>', '<gray>Damage is disabled and only direct</gray>', '<gray>melee hits count.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select objective</#e6fff3>']
   combo:
     name: '<gold>Combo</gold>'
-    description: ['<gray>Build an unanswered hit streak.</gray>', '<gray>An opponent’s return hit resets</gray>', '<gray>your current streak.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select objective</#e6fff3>']
 
 kit:
   magic:
@@ -300,43 +56,43 @@ kit:
       - '<#e6fff3>Shift + F keeps ARC menu access.</#e6fff3>'
   classic:
     name: '<gold>Classic</gold>'
-    description: ['<gray>Diamond sword, bow, armor, and apples.</gray>']
+    description: ['<#e8dfd2>Diamond sword, bow, armor, and apples.</#e8dfd2>']
   axe:
     name: '<gold>Axe and shield</gold>'
-    description: ['<gray>Tactical axe combat against a shield.</gray>']
+    description: ['<#e8dfd2>Tactical axe combat against a shield.</#e8dfd2>']
   archer:
     name: '<gold>Archer</gold>'
-    description: ['<gray>Ranged combat with limited arrows.</gray>']
+    description: ['<#e8dfd2>Ranged combat with limited arrows.</#e8dfd2>']
   uhc:
     name: '<gold>UHC</gold>'
-    description: ['<gray>Strong equipment without natural regeneration.</gray>']
+    description: ['<#e8dfd2>Strong equipment without natural regeneration.</#e8dfd2>']
   tank:
     name: '<gold>Tank</gold>'
-    description: ['<gray>Heavy armor, shield, and prolonged melee.</gray>']
+    description: ['<#e8dfd2>Heavy armor, shield, and prolonged melee.</#e8dfd2>']
   sumo:
     name: '<gold>Sumo</gold>'
-    description: ['<gray>Empty hands and perfectly equal conditions.</gray>']
+    description: ['<#e8dfd2>Empty hands and perfectly equal conditions.</#e8dfd2>']
   boxing:
     name: '<gold>Boxing</gold>'
-    description: ['<gray>Equal light equipment for hit-race modes.</gray>']
+    description: ['<#e8dfd2>Equal light equipment for hit-race modes.</#e8dfd2>']
   crossbow:
     name: '<gold>Crossbow</gold>'
-    description: ['<gray>A fast piercing crossbow with a limited arrow supply.</gray>']
+    description: ['<#e8dfd2>A fast piercing crossbow with a limited arrow supply.</#e8dfd2>']
   trident:
     name: '<gold>Trident</gold>'
-    description: ['<gray>A returning trident, shield, and backup melee weapon.</gray>']
+    description: ['<#e8dfd2>A returning trident, shield, and backup melee weapon.</#e8dfd2>']
   mace:
     name: '<gold>Mace</gold>'
-    description: ['<gray>Vertical mace attacks supported by wind charges.</gray>']
+    description: ['<#e8dfd2>Vertical mace attacks supported by wind charges.</#e8dfd2>']
   berserker:
     name: '<gold>Berserker</gold>'
-    description: ['<gray>High damage paired with lighter protection.</gray>']
+    description: ['<#e8dfd2>High damage paired with lighter protection.</#e8dfd2>']
   rod:
     name: '<gold>Rod</gold>'
-    description: ['<gray>Classic sword, fishing rod, and bow combos.</gray>']
+    description: ['<#e8dfd2>Classic sword, fishing rod, and bow combos.</#e8dfd2>']
   knockback:
     name: '<gold>Knockback</gold>'
-    description: ['<gray>Control distance with a stick and snowballs.</gray>']
+    description: ['<#e8dfd2>Control distance with a stick and snowballs.</#e8dfd2>']
 
 multiplayer:
   busy: '<red>Finish your current match or recovery first.</red>'
@@ -349,10 +105,8 @@ multiplayer:
   invited: |-
     <#fff4d6><player> invited you to a group match.</#fff4d6>
     <#8c8c8c>Players:</#8c8c8c> <white><players></white> <dark_gray>·</dark_gray> <layout>
-  invite-open: '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Choose a kit and accept</#2bba43>'
-  invite-open-hover: |-
-    <#fff4d6>Open participation settings</#fff4d6>
-    <#8c8c8c>Review the format and choose your kit.</#8c8c8c>
+  invite-open: '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>View invitation</#2bba43>'
+  invite-open-hover: '<#e8dfd2>Check the rules and roster before you decide.</#e8dfd2>'
   invite-decline: '<#8c8c8c>[<#c42323>▶</#c42323>]</#8c8c8c> <#c42323>Decline</#c42323>'
   invite-decline-hover: '<#8c8c8c>Decline this group match.</#8c8c8c>'
   invite-unavailable: '<#8c8c8c>This group invitation is no longer available.</#8c8c8c>'
@@ -392,47 +146,6 @@ multiplayer:
     free_for_all: '<white>free-for-all</white>'
     two_teams: '<white>two teams</white>'
     three_teams: '<white>three teams</white>'
-  kit-policy:
-    shared: '<white>one kit for everyone</white>'
-    per_player: '<white>each player chooses</white>'
-  menu:
-    setup-title: '<dark_gray>Group match · setup</dark_gray>'
-    lobby-title: '<dark_gray>Group match · ready check</dark_gray>'
-    no-players: '<red>No available players</red>'
-    player: '<gold><player></gold>'
-    player-lore: ['<gray>Server:</gray> <server>', '<gray>Status:</gray> <state>', '<gray>Team:</gray> <white><team></white>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Select or remove</#e6fff3>']
-    player-status-lore: ['<gray>Server:</gray> <server>', '<gray>Status:</gray> <state>', '<gray>Team:</gray> <white><team></white>']
-    selected: '<green>selected / ready</green>'
-    not-selected: '<gray>not selected / waiting</gray>'
-    layout: '<gold>Format: <value></gold>'
-    layout-lore: ['<gray>Free-for-all, two teams, or three</gray>', '<gray>automatically balanced teams.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Cycle</#e6fff3>']
-    kit-policy: '<gold>Kits: <value></gold>'
-    kit-policy-lore: ['<gray>One kit for everyone or an individual</gray>', '<gray>choice for every participant.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Cycle</#e6fff3>']
-    objective: '<gold>Objective: <value></gold>'
-    objective-title: '<dark_gray>Group match · objective</dark_gray>'
-    objective-lore: ['<gray>Objective for every participant.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Choose</#e6fff3>']
-    objective-choice-lore: ['<gray>Choose this match objective.</gray>']
-    kit-title: '<dark_gray>Group match · kit</dark_gray>'
-    readonly-lore: ['<gray>Selected by the host:</gray> <value>']
-    shared-kit-lore: ['<gray>Every participant receives this kit.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Choose a kit</#e6fff3>']
-    personal-kit-lore: ['<gray>This is your kit for the upcoming match.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Choose a kit</#e6fff3>']
-    shared-kit-readonly-lore: ['<gray>Every participant receives this kit.</gray>', '<dark_gray>Selected by the host.</dark_gray>']
-    personal-kit-readonly-lore: ['<gray>This is your confirmed kit.</gray>', '<dark_gray>It can be changed before accepting.</dark_gray>']
-    back-lore: ['', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Return to the main menu</#e6fff3>']
-    invite: '<green>Send invitations</green>'
-    invite-lore: ['<gray>Participants:</gray> <white><players></white>', '<gray>The match starts after everyone accepts.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — Create lobby</#e6fff3>']
-    invite-disabled: '<gray>Match is not ready</gray>'
-    invite-disabled-lore: ['<gray>Current participants:</gray> <white><players></white>', '<gray>Need 3 to 12 and every team non-empty.</gray>']
-    waiting: '<gold>Waiting for players</gold>'
-    waiting-lore: ['<gray>Ready:</gray> <white><ready>/<players></white>', '<gray>The match starts automatically.</gray>']
-    accept: '<green>Accept invitation</green>'
-    accept-lore: ['<gray>Review the format and your kit.</gray>', '', '<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>Left click</#2bba43><#e6fff3> — I am ready</#e6fff3>']
-    accepted: '<green>You are ready</green>'
-    accepted-lore: ['<gray>Waiting for the other participants.</gray>']
-    cancel: '<red>Cancel match</red>'
-    decline: '<red>Decline invitation</red>'
-    cancel-lore: ['', '<#8c8c8c>[<#c42323>▶</#c42323>]</#8c8c8c> <#c42323>Left click</#c42323><#e6fff3> — Close the lobby for everyone</#e6fff3>']
-    left-player: '<red>Player left</red>'
 
 player-link:
   name: '<#92bed8><player></#92bed8>'
@@ -708,14 +421,33 @@ dialog:
     leaderboard: '<#f4d87a>Duel leaders</#f4d87a>'
     history: '<#c4a7e7>Match history</#c4a7e7>'
     opponent: '<#ffb277>Head to head</#ffb277>'
-  back: '<white>Back</white>'
+    kits: '<#ffb277>Combat kits</#ffb277>'
+    loadouts: '<#ffb277>Loadout</#ffb277>'
+    combat: '<#ffb277>Combat rules</#ffb277>'
+    arenas: '<#ffb277>Choose an arena</#ffb277>'
+    stake: '<#ffb277>Duel stake</#ffb277>'
+    presets: '<#ffb277>My presets</#ffb277>'
+    group: '<#85dfc4>Group battle</#85dfc4>'
+    group_players: '<#f3a2c9>Choose players</#f3a2c9>'
+    group_layout: '<#85dfc4>Battle format</#85dfc4>'
+    group_objectives: '<#ffb277>Battle mode</#ffb277>'
+    group_policy: '<#85dfc4>Equipment</#85dfc4>'
+    group_kits: '<#c4a7e7>Choose a kit</#c4a7e7>'
+    group_roster: '<#f3a2c9>Roster</#f3a2c9>'
+    group_lobby: '<#85dfc4>Waiting for players</#85dfc4>'
+    group_invitation: '<#85dfc4>Battle invitation</#85dfc4>'
+    admin: '<#ffb277>Duel management</#ffb277>'
+    admin_arenas: '<#ffb277>Arenas</#ffb277>'
+    admin_create: '<#c4a7e7>New arena</#c4a7e7>'
+    admin_arena: '<#ffb277>Arena settings</#ffb277>'
+    admin_objectives: '<#ffb277>Arena modes</#ffb277>'
+    admin_recovery: '<#f3a2c9>Restore a player</#f3a2c9>'
+  back: '<white>‹ Back</white>'
   close: '<white>Close</white>'
   page: '<#e8dfd2> · <page>/<pages></#e8dfd2>'
   page-previous: '<#92bed8>‹ Previous</#92bed8>'
   page-next: '<#92bed8>Next ›</#92bed8>'
   main:
-    guide: '<#e8dfd2>Choose an opponent and mode for a <#ffb277>1v1 duel</#ffb277>.</#e8dfd2>'
-    group: '<#e8dfd2>In a <#85dfc4>group match</#85dfc4>, fight solo or on a team.</#e8dfd2>'
     queue: '<#e8dfd2>Busy arenas <#f4d87a><active></#f4d87a>  ·  Pairs waiting <#f4d87a><waiting></#f4d87a></#e8dfd2>'
   actions:
     challenge: '<#ffb277>1v1 duel ›</#ffb277>'
@@ -797,9 +529,187 @@ dialog:
     detail:
       - '<#e8dfd2>Score <white><score></white> · Format BO<bestof></#e8dfd2>'
       - '<#e8dfd2>Mode · <objective></#e8dfd2>'
-      - '<#e8dfd2>Loadout · <loadout>  <ranked></#e8dfd2>'
+      - '<#e8dfd2>Loadout · <loadout></#e8dfd2>'
+      - '<#e8dfd2>Type · <ranked></#e8dfd2>'
       - '<#e8dfd2>Arena · <arena></#e8dfd2>'
       - '<#e8dfd2>Server · <server></#e8dfd2>'
       - '<#e8dfd2>Finished · <time></#e8dfd2>'
       - '<#e8dfd2>Reason · <reason></#e8dfd2>'
       - '<#e8dfd2>Rating after match · <#86dcf1><rating></#86dcf1></#e8dfd2>'
+  setup:
+    own: '<white>Own inventory ›</white>'
+    own-tip: '<#e8dfd2>Use your gear in an unranked duel.</#e8dfd2>'
+    own-name: '<#e8dfd2>Own inventory</#e8dfd2>'
+    missing-kit: '<#ff6b61>This loadout is unavailable. Choose another.</#ff6b61>'
+    opponent: '<#f3a2c9><player></#f3a2c9>  ·  <mode>'
+    auto: '<#e8dfd2>Automatic</#e8dfd2>'
+    location: '<white><arena></white> · <server>'
+    terms: '<#e8dfd2><mode>  ·  <kit></#e8dfd2>'
+    arena: '<#e8dfd2>Arena  ·  <arena></#e8dfd2>'
+    paid: '<#e8dfd2>Each pays <#f4d87a><stake></#f4d87a>  ·  Prize <#f4d87a><pot></#f4d87a></#e8dfd2>'
+    free: '<#e8dfd2>No stake</#e8dfd2>'
+    missing-arena: '<#ffb277>Arena unavailable. Pick another or use automatic selection.</#ffb277>'
+    unavailable: '<#ffb277>Stakes are unavailable. You can play for free.</#ffb277>'
+    risk: '<#e8dfd2>Cancel before combat to get your stake back. Leaving or surrendering in combat is a loss.</#e8dfd2>'
+    series: '<white>First to <wins></white>'
+    series-tip: '<#e8dfd2>Cycle between one, two or three round wins.</#e8dfd2>'
+    ranked: 'Ranked'
+    ranked-tip: '<#e8dfd2>Only ranked duels affect your rating.</#e8dfd2>'
+    combat: '<white>Combat rules ›</white>'
+    arenas: '<white>Arena ›</white>'
+    presets: '<#c4a7e7>My presets ›</#c4a7e7>'
+    stake: '<#f4d87a>Stake ›</#f4d87a>'
+    stake-tip: '<#e8dfd2>Both players put in the same amount before combat.</#e8dfd2>'
+    remove: '<white>Play for free</white>'
+    send: '<#9bd48d>Send challenge</#9bd48d>'
+    versus: '<#ffb277>Duel with <player></#ffb277>'
+    enabled: '<#9bd48d>✔ <label></#9bd48d>'
+    disabled: '<white>○ <label></white>'
+    hits: '<white>Hits · <hits></white>'
+    combo: '<white>Combo · <hits></white>'
+    wither: '<white>Wither · <seconds>s</white>'
+    capture: '<white>Capture · <seconds>s</white>'
+    projectiles: 'Projectiles'
+    consumables: 'Consumables'
+    pearls: 'Ender pearls'
+    regeneration: 'Regeneration'
+    projectiles-tip: '<#e8dfd2>Bows, crossbows and tridents.</#e8dfd2>'
+    consumables-tip: '<#e8dfd2>Food, potions and golden apples.</#e8dfd2>'
+    regen-tip: '<#e8dfd2>Natural health regeneration.</#e8dfd2>'
+    wither-tip: '<#e8dfd2>Both fighters get Wither after this delay.</#e8dfd2>'
+    locked: '<#e8dfd2>Change the hit target. Both fighters get the same gear.</#e8dfd2>'
+    toggle-tip: '<#e8dfd2>A check mark means the rule is enabled.</#e8dfd2>'
+    auto-selected: '<#9bd48d>✔ Automatic</#9bd48d>'
+    auto-tip: '<#e8dfd2>Find an arena when your opponent accepts.</#e8dfd2>'
+    selected: '<#9bd48d>✔ <arena></#9bd48d> · <server>'
+    available: '<#9bd48d>Available</#9bd48d>'
+    busy: '<#ffb277>Busy</#ffb277><newline>Pairs in queue · <count>'
+    no-arenas: '<#e8dfd2>No arena matches yet. Automatic selection checks again when your opponent accepts.</#e8dfd2>'
+    range: '<#e8dfd2>Each player pays <white>0💰</white> to <#f4d87a><maximum></#f4d87a>.</#e8dfd2>'
+    prize: '<#e8dfd2>The series winner gets both stakes.</#e8dfd2>'
+    invalid: '<#ff6b61>Check the amount. Use up to two digits after the decimal point or comma.</#ff6b61>'
+    set: '<#9bd48d>Apply stake</#9bd48d>'
+    amount: '<white>Amount in coins</white>'
+  presets:
+    loading: '<#e8dfd2>Loading presets…</#e8dfd2>'
+    error: '<#ff6b61>Could not update presets. Check the list again.</#ff6b61>'
+    save: '<#9bd48d>Save to slot <slot></#9bd48d>'
+    entry: '<#c4a7e7><slot> · <mode> ›</#c4a7e7>'
+    hint: '<#e8dfd2>Presets include the combat rules, arena and stake.</#e8dfd2>'
+    apply-auto: '<#9bd48d>Apply with automatic arena</#9bd48d>'
+    apply: '<#9bd48d>Apply preset</#9bd48d>'
+    replace: '<#c4a7e7>Overwrite with current rules</#c4a7e7>'
+    delete: '<#ff6b61>Delete preset</#ff6b61>'
+    slot: '<#c4a7e7>Preset · Slot <slot></#c4a7e7>'
+    saved: '<#9bd48d>Preset saved to slot <slot>.</#9bd48d>'
+    changed: '<#ffb277>Slot <slot> has changed. Check it again.</#ffb277>'
+    deleted: '<#e8dfd2>Slot <slot> cleared.</#e8dfd2>'
+  group:
+    actions:
+      invite: '<#9bd48d>Send invitations</#9bd48d>'
+      players: '<#f3a2c9>Choose players ›</#f3a2c9>'
+      layout: '<white>Battle format ›</white>'
+      objective: '<white>Battle mode ›</white>'
+      equipment: '<white>Equipment ›</white>'
+      roster: '<#f3a2c9>Roster ›</#f3a2c9>'
+      replies: '<#f3a2c9>Player replies ›</#f3a2c9>'
+      refresh: '<white>Refresh</white>'
+      kits: '<#c4a7e7>Choose a kit ›</#c4a7e7>'
+      accept: '<#9bd48d>Accept</#9bd48d>'
+      decline: '<#ff6b61>Decline</#ff6b61>'
+      leave: '<#ff6b61>Leave group</#ff6b61>'
+      cancel: '<#ff6b61>Cancel battle</#ff6b61>'
+    players: '<#e8dfd2>Players</#e8dfd2>'
+    format: '<#e8dfd2>Format</#e8dfd2>'
+    objective: '<#e8dfd2>Mode</#e8dfd2>'
+    shared-kit: '<#e8dfd2>Shared kit</#e8dfd2>'
+    personal-kit: '<#e8dfd2>Your kit</#e8dfd2>'
+    fixed-kit: '<#e8dfd2>Mode kit</#e8dfd2>'
+    host: '<#e8dfd2>Host</#e8dfd2>'
+    arena: '<#e8dfd2>Battle server</#e8dfd2>'
+    ready: '<#e8dfd2>Ready</#e8dfd2>'
+    team: '<#e8dfd2>Team</#e8dfd2>'
+    server: '<#e8dfd2>Server</#e8dfd2>'
+    player: '<#e8dfd2>Player</#e8dfd2>'
+    status: '<#e8dfd2>Reply</#e8dfd2>'
+    accepted: '<#9bd48d>Ready</#9bd48d>'
+    waiting: '<#e8dfd2>Waiting</#e8dfd2>'
+    count: '<#f4d87a><count> / <total></#f4d87a>'
+    need-more: '<#f4d87a><count> / <total></#f4d87a> <#e8dfd2>· minimum <min></#e8dfd2>'
+    picked: '<#e8dfd2>Including you <count></#e8dfd2>'
+    selected-team: '<#e8dfd2>Team <#85dfc4><team></#85dfc4> · <server></#e8dfd2>'
+    teams: '<#e8dfd2>Players join teams in turn, in the order you select them.</#e8dfd2>'
+    shared: 'Same kit for all'
+    per_player: 'Personal kits'
+    shared-tip: '<#e8dfd2>Everyone receives the kit you choose.</#e8dfd2>'
+    personal-tip: '<#e8dfd2>Each player picks a kit before accepting.</#e8dfd2>'
+    confirm-tip: '<#e8dfd2>The battle starts when everyone accepts.</#e8dfd2>'
+    cancel-tip: '<#ff6b61>This cancels the battle for the whole group.</#ff6b61>'
+    confirmed: '<#9bd48d>You joined.</#9bd48d> <#e8dfd2>Waiting for the other players.</#e8dfd2>'
+    unavailable: '<#ff6b61>This invitation is no longer available.</#ff6b61>'
+    busy: '<#ff6b61>Finish your battle or recovery first.</#ff6b61>'
+    no-kits: '<#ff6b61>No battle kits are available.</#ff6b61>'
+    no-players: '<#e8dfd2>No players are available right now.</#e8dfd2>'
+    full: '<#ffb277>The group already has <max> players. Remove one to invite someone else.</#ffb277>'
+    changed: '<#ffb277>The roster changed. Check your selection.</#ffb277>'
+    capacity: '<#ff6b61>No suitable group arena for <players> players.</#ff6b61> <#e8dfd2>Pick fewer players or a different mode.</#e8dfd2>'
+    network: '<#ff6b61>The server is unavailable. Try again.</#ff6b61>'
+    preparing: '<#85dfc4>Everyone is ready. Gathering players in the arena…</#85dfc4>'
+    koth: '<#e8dfd2>Hold the point without any opponents on it.</#e8dfd2>'
+  admin:
+    server: '<#e8dfd2>Server</#e8dfd2>'
+    online-arenas: '<#e8dfd2>Enabled arenas</#e8dfd2>'
+    count: '<#f4d87a><count> / <total></#f4d87a>'
+    active: '<#e8dfd2>Active matches</#e8dfd2>'
+    waiting: '<#e8dfd2>Queued pairs</#e8dfd2>'
+    pending: '<#e8dfd2>Awaiting recovery</#e8dfd2>'
+    arenas: '<white>Arenas ›</white>'
+    create: '<#c4a7e7>Create arena ›</#c4a7e7>'
+    recovery: '<white>Recovery ›</white>'
+    recovery-tip: '<#e8dfd2>Choose an online player · <#f4d87a><players></#f4d87a></#e8dfd2>'
+    reload: '<white>Reload settings</white>'
+    reload-tip: '<#e8dfd2>Apply settings, messages, arenas and kits.</#e8dfd2>'
+    saving: '<#e8dfd2>Applying settings…</#e8dfd2>'
+    save-failed: '<#ff6b61>Could not save your changes.</#ff6b61>'
+    reload-required: '<#ffb277>Save unconfirmed. Check file and reload settings.</#ffb277>'
+    rechecked: '<#ffb277>Write verified after an error. Check the disk.</#ffb277>'
+    input: '<white>Arena ID</white>'
+    format: '<#e8dfd2>Up to <#f4d87a>48</#f4d87a> characters · A–Z, 0–9, <white>_</white> and <white>-</white></#e8dfd2>'
+    submit: '<#9bd48d>Create arena</#9bd48d>'
+    invalid: '<#ff6b61>Enter a valid arena ID.</#ff6b61>'
+    exists: '<#ff6b61>This arena ID is already in use.</#ff6b61>'
+    busy: '<#ff6b61>Settings are being saved. Try again.</#ff6b61>'
+    empty: '<#e8dfd2>No arenas yet.</#e8dfd2>'
+    missing: '<#ffb277>This arena no longer exists.</#ffb277>'
+    entry: '<white><arena> ›</white>'
+    active-entry: '<#9bd48d>✔ <arena> ›</#9bd48d>'
+    overview: '<#ffb277><arena></#ffb277> <#e8dfd2>·</#e8dfd2> <state>'
+    enabled: '<#9bd48d>enabled</#9bd48d>'
+    disabled: '<white>disabled</white>'
+    selected: '<#9bd48d>✔ <name></#9bd48d>'
+    unselected: '<white>○ <name></white>'
+    not-applied: '<#ff6b61>Status unchanged. Check chat for details.</#ff6b61>'
+    move: '<#e8dfd2>Choose a point to move it to your position.</#e8dfd2>'
+    moves-disable: '<#e8dfd2>Moving a point here <#ffb277>disables the arena</#ffb277>.</#e8dfd2>'
+    position: '<#e8dfd2>Current · <#f4d87a><value></#f4d87a></#e8dfd2>'
+    unset: '<#e8dfd2>Position not set.</#e8dfd2>'
+    spawn1: 'Spawn 1'
+    spawn2: 'Spawn 2'
+    corner1: 'Corner 1'
+    corner2: 'Corner 2'
+    lobby: 'Post-match lobby'
+    hill: 'Capture point'
+    hill-tip: '<newline><position><newline><newline><#e8dfd2>Radius 3.5 blocks, height 3 blocks.</#e8dfd2><newline>'
+    gear-all: 'Own gear and kits'
+    gear-own: 'Own gear only'
+    gear-kit: 'Kits only'
+    change-gear: '<#e8dfd2>Switch loadouts to “<#85dfc4><next></#85dfc4>”.</#e8dfd2>'
+    objectives: '<white>Combat modes ›</white>'
+    required: '<#ff6b61>Keep at least one mode enabled.</#ff6b61>'
+    invalid-rules: '<#ff6b61>Check loadouts and modes in the arena config.</#ff6b61>'
+    enable: '<#9bd48d>Enable arena</#9bd48d>'
+    enable-tip: '<#e8dfd2>First check the world, points and arena bounds.</#e8dfd2>'
+    disable: '<#ff6b61>Disable arena</#ff6b61>'
+    disable-tip: '<#e8dfd2>New matches will no longer use this arena.</#e8dfd2>'
+    restore-tip: '<#e8dfd2>Restore this player from a saved snapshot.</#e8dfd2>'
+    offline: '<#ffb277>The player has left the server.</#ffb277>'

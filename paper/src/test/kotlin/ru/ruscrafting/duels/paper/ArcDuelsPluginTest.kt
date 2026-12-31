@@ -15,19 +15,11 @@ import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
 import org.bukkit.potion.PotionEffect
 import org.bukkit.potion.PotionEffectType
-import org.bukkit.event.inventory.ClickType
 import org.mockbukkit.mockbukkit.ServerMock
 import org.bukkit.util.Vector
-import net.kyori.adventure.audience.Audience
-import net.kyori.adventure.chat.SignedMessage
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
-import net.kyori.adventure.text.event.HoverEvent
-import net.kyori.adventure.text.format.TextDecoration
-import io.papermc.paper.chat.ChatRenderer
-import io.papermc.paper.datacomponent.DataComponentTypes
-import io.papermc.paper.event.player.AsyncChatEvent
 import ru.arc.paper.network.BackendTransferResult
 import ru.ruscrafting.duels.domain.ChallengeId
 import ru.ruscrafting.duels.domain.ChallengeRegistry
@@ -106,7 +98,6 @@ class ArcDuelsPluginTest : StringSpec({
         plugin.config.getString("multiplayer.defaults.kit") shouldBe "classic"
         plugin.config.getLong("post-match.automatic-return-timeout-seconds") shouldBe 120L
         plugin.config.getLong("series.round-intermission-ticks") shouldBe 30L
-        plugin.config.getLong("gui.arena-name-input-timeout-seconds") shouldBe 60L
         plugin.config.getInt("gui.leaderboard-limit") shouldBe 100
         plugin.config.getInt("gui.history-limit") shouldBe 100
         plugin.config.getString("player-data-sync.provider") shouldBe "AUTO"
@@ -698,14 +689,6 @@ class ArcDuelsPluginTest : StringSpec({
         controller.close()
     }
 
-    "GUI item specs preserve the configured ItemsAdder material and modern model data" {
-        val item = GuiItemSpec(Material.BLUE_STAINED_GLASS_PANE, 11_013).create()
-
-        item.type shouldBe Material.BLUE_STAINED_GLASS_PANE
-        item.getData(DataComponentTypes.CUSTOM_MODEL_DATA)?.floats() shouldBe listOf(11_013f)
-        shouldThrow<IllegalArgumentException> { GuiItemSpec(Material.STONE, 0) }
-    }
-
     "player snapshot restores cursor slot experience and movement state" {
         val player = paper.addReadyDuelsPlayer(plugin)
         val world = server.addSimpleWorld("snapshot-world")
@@ -1029,39 +1012,39 @@ class ArcDuelsPluginTest : StringSpec({
         dialogs.click(player, "target_0")
         dialogs.screen.id shouldBe "duels.objectives"
         dialogs.click(player, "koth")
-        player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BOW
-        player.openInventory.topInventory.getItem(4)?.type shouldBe Material.BUNDLE
-        requireNotNull(player.openInventory.topInventory.getItem(4)?.itemMeta?.displayName())
-            .decoration(TextDecoration.ITALIC) shouldBe TextDecoration.State.FALSE
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 10)
-        player.openInventory.topInventory.getItem(31)?.type shouldBe Material.BEACON
-        player.openInventory.topInventory.getItem(38)?.type shouldBe Material.ENCHANTED_BOOK
-        player.openInventory.topInventory.getItem(40)?.type shouldBe Material.LIME_CONCRETE
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 38)
-        player.openInventory.topInventory.getItem(11)?.type shouldBe Material.LIGHT_GRAY_DYE
-        player.simulateInventoryClick(player.openInventory, ClickType.RIGHT, 11)
-        player.openInventory.topInventory.getItem(11)?.type shouldBe Material.LIGHT_GRAY_DYE
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 11)
-        player.openInventory.topInventory.getItem(11)?.type shouldBe Material.ENCHANTED_BOOK
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 11)
-        player.openInventory.topInventory.getItem(40)?.type shouldBe Material.LIME_CONCRETE
+        dialogs.screen.id shouldBe "duels.loadouts"
+        dialogs.label("kit_0") shouldBe "Лучник"
+        dialogs.registered("own") shouldBe true
+        dialogs.click(player, "kit_0")
+        dialogs.click(player, "combat")
+        dialogs.registered("capture") shouldBe true
+        dialogs.click(player, "capture")
+        dialogs.label("capture").contains("30") shouldBe true
+        dialogs.click(player, "exit")
+        dialogs.click(player, "presets")
+        dialogs.click(player, "save_1")
+        dialogs.click(player, "preset_1")
+        dialogs.click(player, "apply")
+        dialogs.registered("send") shouldBe true
+        dialogs.click(player, "combat")
+        dialogs.label("capture").contains("30") shouldBe true
 
-        player.closeInventory()
         player.performCommand("duel Opponent") shouldBe true
         dialogs.label("boxing") shouldBe "Боксинг ›"
         dialogs.click(player, "boxing")
-        player.openInventory.topInventory.getItem(10)?.type shouldBe Material.LEATHER_BOOTS
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 10)
-        player.openInventory.topInventory.getItem(14)?.type shouldBe Material.TARGET
-        player.openInventory.topInventory.getItem(19)?.type shouldBe Material.GRAY_DYE
-        player.openInventory.topInventory.getItem(16)?.type shouldBe Material.COMPASS
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 16)
-        player.openInventory.topInventory.getItem(10)?.type shouldBe Material.COMPASS
-        player.openInventory.topInventory.getItem(22)?.type shouldBe Material.BARRIER
-        player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 36)
-        player.openInventory.topInventory.getItem(16)?.type shouldBe Material.COMPASS
+        dialogs.registered("own") shouldBe false
+        dialogs.label("kit_0") shouldBe "Боксинг"
+        dialogs.click(player, "kit_0")
+        dialogs.click(player, "combat")
+        dialogs.registered("limit") shouldBe true
+        dialogs.registered("projectiles") shouldBe false
+        dialogs.click(player, "exit")
+        dialogs.click(player, "arenas")
+        dialogs.registered("auto") shouldBe true
+        dialogs.screen.body.single().text.caption().contains("арен") shouldBe true
+        dialogs.click(player, "exit")
+        dialogs.screen.id shouldBe "duels.rules"
 
-        player.closeInventory()
         player.setLocale(java.util.Locale.forLanguageTag("ru-RU"))
         player.performCommand("duel") shouldBe true
         dialogs.label("challenge") shouldBe "Дуэль 1 на 1 ›"
@@ -1080,11 +1063,9 @@ class ArcDuelsPluginTest : StringSpec({
             val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
             dialogs.click(player, "kits")
-            val crossbow = requireNotNull(
-                player.openInventory.topInventory.contents.filterNotNull().firstOrNull { it.type == Material.CROSSBOW },
-            )
-            val catalogLore = crossbow.plainLore()
-            val catalogTranslations = crossbow.itemMeta.lore().orEmpty().flatMap(Component::translationKeys)
+            val crossbow = dialogs.screen.buttons.single { it.label.caption() == "Арбалетчик" }.tooltip
+            val catalogLore = crossbow.caption()
+            val catalogTranslations = crossbow.translationKeys()
             catalogLore.contains("Состав набора") shouldBe true
             catalogTranslations.contains("item.minecraft.crossbow") shouldBe true
             catalogTranslations.contains("enchantment.minecraft.quick_charge") shouldBe true
@@ -1092,12 +1073,14 @@ class ArcDuelsPluginTest : StringSpec({
             catalogTranslations.contains("item.minecraft.arrow") shouldBe true
             catalogLore.contains("×32") shouldBe true
 
-            player.closeInventory()
-            player.performCommand("duel") shouldBe true
+            dialogs.click(player, "exit")
             dialogs.click(player, "multiplayer")
-            player.openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
-            requireNotNull(player.openInventory.topInventory.getItem(32)).plainLore().contains("Состав набора") shouldBe true
-            player.closeInventory()
+            dialogs.screen.id shouldBe "duels.group"
+            dialogs.click(player, "equipment")
+            dialogs.click(player, "kits")
+            dialogs.screen.buttons.first().tooltip.caption().contains("Состав набора") shouldBe true
+            repeat(3) { dialogs.click(player, "exit") }
+            dialogs.screen.id shouldBe "duels.main"
         }
     }
 
@@ -1108,50 +1091,29 @@ class ArcDuelsPluginTest : StringSpec({
             player.setLocale(java.util.Locale.ENGLISH)
             val world = requireNotNull(server.getWorld("world"))
 
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duels admin") shouldBe true
-            player.openInventory.topInventory.getItem(11)?.type shouldBe Material.FILLED_MAP
-            player.openInventory.topInventory.getItem(29)?.type shouldBe Material.NAME_TAG
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 11)
-            player.openInventory.topInventory.getItem(10)?.type shouldBe Material.YELLOW_BANNER
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 10)
-            player.openInventory.topInventory.getItem(12)?.type shouldBe Material.COMPASS
-            player.openInventory.topInventory.getItem(31)?.type shouldBe Material.LIME_CONCRETE
-            player.openInventory.topInventory.getItem(27)?.type shouldBe Material.CLOCK
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 27)
-            player.openInventory.topInventory.getItem(29)?.type shouldBe Material.LEATHER_BOOTS
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 29)
-            plugin.config.getStringList("arenas.example.allowed-objectives").contains("BOXING") shouldBe false
+            dialogs.click(player, "arenas")
+            dialogs.click(player, "arena_0")
+            dialogs.registered("enable") shouldBe true
+            dialogs.click(player, "objectives")
+            dialogs.click(player, "boxing")
             paper.awaitDuelsAdminIdle(plugin)
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 36)
-
+            plugin.config.getStringList("arenas.example.allowed-objectives").contains("BOXING") shouldBe false
+            dialogs.click(player, "exit")
             player.teleport(Location(world, 7.5, 82.0, -4.5, 45f, 5f))
-            player.performCommand("duels admin") shouldBe true
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 11)
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 10)
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 12)
-
+            dialogs.click(player, "spawn1")
+            paper.awaitDuelsAdminIdle(plugin)
             plugin.config.getDouble("arenas.example.first-spawn.x") shouldBe 7.5
             plugin.config.getDouble("arenas.example.first-spawn.y") shouldBe 82.0
-            paper.awaitDuelsAdminIdle(plugin)
-            player.openInventory.topInventory.getItem(12)?.type shouldBe Material.COMPASS
+            dialogs.registered("spawn1") shouldBe true
 
             player.performCommand("duels admin") shouldBe true
-            player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 29)
-            val message = Component.text("gui_arena")
-            val event = AsyncChatEvent(
-                true,
-                player,
-                mutableSetOf<Audience>(player),
-                ChatRenderer.defaultRenderer(),
-                message,
-                message,
-                SignedMessage.system("gui_arena", message),
-            )
-            server.scheduler.executeAsyncEvent(event).get(5, TimeUnit.SECONDS)
-            server.scheduler.performTicks(2)
-            plugin.config.isConfigurationSection("arenas.gui_arena") shouldBe true
+            dialogs.click(player, "create")
+            dialogs.click(player, "submit", mapOf("arena" to "gui_arena"))
             paper.awaitDuelsAdminIdle(plugin)
-            player.openInventory.topInventory.getItem(12)?.type shouldBe Material.COMPASS
+            plugin.config.isConfigurationSection("arenas.gui_arena") shouldBe true
+            dialogs.registered("spawn1") shouldBe true
             plugin.config.set("arenas.gui_arena", null)
         }
     }
@@ -1390,9 +1352,6 @@ private fun Component.containsHoverText(fragment: String): Boolean {
     return (hovered != null && PlainTextComponentSerializer.plainText().serialize(hovered).contains(fragment)) ||
         children().any { it.containsHoverText(fragment) }
 }
-
-private fun ItemStack.plainLore(): String =
-    itemMeta.lore().orEmpty().joinToString("\n") { PlainTextComponentSerializer.plainText().serialize(it) }
 
 private fun MockBukkitTestRuntime.resultTitleLines(player: Player): List<String> =
     adventureTitles(player)

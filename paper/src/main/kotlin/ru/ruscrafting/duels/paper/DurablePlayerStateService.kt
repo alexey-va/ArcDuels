@@ -184,14 +184,16 @@ internal class DurablePlayerStateService(
     fun discover(playerId: UUID): CompletableFuture<PlayerStateEscrow?> {
         val cached = pending[playerId]
         return repository.findPending(PlayerId(playerId)).handleAsync({ escrow, failure ->
-            if (failure != null) return@handleAsync cached ?: throw failure
-            if (escrow != null) {
-                verifyChecksum(escrow)
-                pending[playerId] = escrow
-            } else {
-                pending.remove(playerId)
+            if (failure == null && escrow != null) verifyChecksum(escrow)
+            // A join lookup may finish after a capture, retention or another lookup.
+            // Publish only against the exact entry we observed before dispatch.
+            pending.compute(playerId) { _, current ->
+                when {
+                    current !== cached -> current
+                    failure != null -> current ?: throw failure
+                    else -> escrow
+                }
             }
-            escrow
         }, worker)
     }
 

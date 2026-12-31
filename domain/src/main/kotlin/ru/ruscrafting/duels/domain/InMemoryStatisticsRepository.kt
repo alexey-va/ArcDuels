@@ -153,18 +153,21 @@ class InMemoryStatisticsRepository : StatisticsRepository, DuelPresetRepository,
             },
         )
 
-    override fun savePreset(preset: DuelPreset): CompletableFuture<Unit> {
-        val canonical = preset.copy(updatedAt = preset.updatedAt.truncatedTo(java.time.temporal.ChronoUnit.MILLIS))
-        synchronized(writeLock) { savedPresets[canonical.playerId to canonical.slot] = canonical }
-        return CompletableFuture.completedFuture(Unit)
-    }
-
-    override fun deletePreset(
+    override fun compareAndSet(
         playerId: PlayerId,
         slot: Int,
+        expected: DuelPreset?,
+        replacement: DuelPreset?,
     ): CompletableFuture<Boolean> {
-        require(slot in 1..MAX_DUEL_PRESETS) { "Preset slot must be between 1 and $MAX_DUEL_PRESETS" }
-        return CompletableFuture.completedFuture(synchronized(writeLock) { savedPresets.remove(playerId to slot) != null })
+        val before = expected.canonicalizedFor(playerId, slot)
+        val after = replacement.canonicalizedFor(playerId, slot)
+        val key = playerId to slot
+        val matched = synchronized(writeLock) {
+            if (savedPresets[key] != before) return@synchronized false
+            if (after == null) savedPresets.remove(key) else savedPresets[key] = after
+            true
+        }
+        return CompletableFuture.completedFuture(matched)
     }
 
     override fun record(outcome: MultiplayerMatchOutcome): CompletableFuture<Boolean> {

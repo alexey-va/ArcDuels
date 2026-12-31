@@ -29,15 +29,10 @@ class DuelCommandCompletionTest : StringSpec({
         verify(exactly = 1) { controller.rematch(player, id, true) }
     }
 
-    "cancel exits stake input before cancelling a challenge" {
+    "cancel still cancels a challenge and never submits a dialog form" {
         val player = mockk<Player>(relaxed = true)
-        val gui = mockk<DuelGuiService>()
         val controller = mockk<DuelController>(relaxed = true)
-        val handler = DuelCommand(controller, gui, mockk())
-        every { gui.cancelStakeInput(player) } returns true
-        handler.onCommand(player, mockk(), "duel", arrayOf("cancel")) shouldBe true
-        verify(exactly = 0) { controller.cancel(player) }
-        every { gui.cancelStakeInput(player) } returns false
+        val handler = DuelCommand(controller, mockk(), mockk())
         handler.onCommand(player, mockk(), "duel", arrayOf("cancel")) shouldBe true
         verify(exactly = 1) { controller.cancel(player) }
     }

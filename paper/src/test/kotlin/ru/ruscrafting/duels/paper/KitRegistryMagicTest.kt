@@ -160,7 +160,7 @@ class KitRegistryMagicTest : StringSpec({
         }
     }
 
-    "magic menu uses a separate issued staff icon and contents use the staff name" {
+    "native kit tooltip lists the issued staff without mutating its template" {
         val staff = ItemStack(Material.DIAMOND_HOE).apply {
             itemMeta = itemMeta.apply {
                 displayName(Component.text("Грозовая ветвь"))
@@ -173,18 +173,11 @@ class KitRegistryMagicTest : StringSpec({
             StaffSpellItemProvider({ staff.clone() }, "staff-provider-v1"),
         )
         val kit = registry.get(KitId("registry_magic_test"))
-        val icon = kit.menuIcon()
-
-        icon.type shouldBe Material.DIAMOND_HOE
-        icon.itemMeta.displayName() shouldBe Component.text("Грозовая ветвь")
-        icon.itemMeta = icon.itemMeta.apply { displayName(Component.text("Магическая дуэль")) }
-        kit.items.getValue(0).itemMeta.displayName() shouldBe Component.text("Грозовая ветвь")
-        registry.get(KitId("classic")).menuIcon().type shouldBe Material.DIAMOND_SWORD
-
         val player = paper.server.addPlayer("StaffMenuReader")
         val lines = kit.contentLore(player, LocaleService.load(plugin))
             .map(PlainTextComponentSerializer.plainText()::serialize)
         lines.any { it.contains("Грозовая ветвь") } shouldBe true
+        kit.items.getValue(0).itemMeta.displayName() shouldBe Component.text("Грозовая ветвь")
     }
 
     "bridge gates shared staff input and mobility by the current active duel round" {

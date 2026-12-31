@@ -129,7 +129,7 @@ class DuelSessionManager internal constructor(
     }
 
     fun start(challenge: DuelChallenge): CompletableFuture<DuelMatch> {
-        check(blockRollback?.available != false) { "Arena recovery is unavailable" }
+        check(!closed && blockRollback?.available != false) { "Arena recovery is unavailable" }
         check(challenge.status == ChallengeStatus.ACCEPTED) { "Only an accepted challenge can start" }
         if (playerStateMode == PlayerStateMode.DISPOSABLE && challenge.rules.mode != DuelMode.KIT) {
             return CompletableFuture.failedFuture(
@@ -198,7 +198,7 @@ class DuelSessionManager internal constructor(
                     }
                     val currentFirst = plugin.server.getPlayer(first.uniqueId)
                     val currentSecond = plugin.server.getPlayer(second.uniqueId)
-                    if (currentFirst == null || currentSecond == null) {
+                    if (currentFirst !== first || currentSecond !== second || !first.isOnline || !second.isOnline) {
                         runCatching { coordinator.cancel(reservedMatch.id, MatchEndReason.ADMIN_CANCEL) }
                         result.completeExceptionally(IllegalStateException("A player left while waiting for an arena"))
                         return@runSync
@@ -263,7 +263,7 @@ class DuelSessionManager internal constructor(
                                 requireNotNull(stored).size,
                                 reservedMatch.rules.mode == DuelMode.KIT,
                             )
-                            if (result.isCancelled || !currentFirst.isOnline || !currentSecond.isOnline) {
+                            if (result.isCancelled || !isCurrentPlayer(currentFirst) || !isCurrentPlayer(currentSecond)) {
                                 preparingPlayers -= currentFirst.uniqueId
                                 preparingPlayers -= currentSecond.uniqueId
                                 runCatching { coordinator.cancel(reservedMatch.id, MatchEndReason.ADMIN_CANCEL) }
@@ -284,11 +284,15 @@ class DuelSessionManager internal constructor(
                             }
                                 .onSuccess(result::complete)
                                 .onFailure { setupFailure ->
-                                    requireNotNull(stored).values.forEach { saved ->
-                                        plugin.server.getPlayer(saved.escrow.playerId.value)?.let { restoreAndRetain(it, saved) }
+                                    if (sessions.containsKey(reservedMatch.id)) {
+                                        abortSessionSetup(reservedMatch, setupFailure, result)
+                                    } else {
+                                        requireNotNull(stored).values.forEach { saved ->
+                                            plugin.server.getPlayer(saved.escrow.playerId.value)?.let { restoreAndRetain(it, saved) }
+                                        }
+                                        coordinator.cancel(reservedMatch.id, MatchEndReason.ADMIN_CANCEL)
+                                        result.completeExceptionally(setupFailure)
                                     }
-                                    runCatching { coordinator.cancel(reservedMatch.id, MatchEndReason.ADMIN_CANCEL) }
-                                    result.completeExceptionally(setupFailure)
                                 }
                             preparingPlayers -= currentFirst.uniqueId
                             preparingPlayers -= currentSecond.uniqueId
@@ -296,12 +300,32 @@ class DuelSessionManager internal constructor(
                     }
                 }
             }
-        result.whenComplete { _, _ ->
-            pendingStarts.remove(first.uniqueId, result)
-            pendingStarts.remove(second.uniqueId, result)
+        return publishStart(result, first.uniqueId, second.uniqueId) {
             if (result.isCancelled) reservation.cancel(false)
         }
-        return result
+    }
+
+    /**
+     * Return handlers can run inline and immediately inspect both players. Publish
+     * from the cleanup continuation itself, never from a sibling whenComplete.
+     * Cancellation through the returned handle follows the same ordering as /duel leave.
+     */
+    private fun publishStart(
+        preparation: CompletableFuture<DuelMatch>,
+        first: UUID,
+        second: UUID,
+        cleanup: () -> Unit,
+    ): CompletableFuture<DuelMatch> {
+        val published = object : CompletableFuture<DuelMatch>() {
+            override fun cancel(mayInterruptIfRunning: Boolean): Boolean = preparation.cancel(false)
+        }
+        preparation.whenComplete { match, failure ->
+            pendingStarts.remove(first, preparation)
+            pendingStarts.remove(second, preparation)
+            cleanup()
+            if (failure == null) published.complete(match) else published.completeExceptionally(failure)
+        }
+        return published
     }
 
     fun expectNetworkMatch(challenge: DuelChallenge) {
@@ -373,6 +397,7 @@ class DuelSessionManager internal constructor(
         origins: Map<PlayerId, ServerId>,
         recoveryMatchId: MatchId? = null,
     ): CompletableFuture<DuelMatch> {
+        check(!closed && blockRollback?.available != false) { "Arena recovery is unavailable" }
         check(challenge.status == ChallengeStatus.ACCEPTED) { "Only an accepted challenge can start" }
         if (playerStateMode == PlayerStateMode.DISPOSABLE && challenge.rules.mode != DuelMode.KIT) {
             return CompletableFuture.failedFuture(
@@ -400,106 +425,98 @@ class DuelSessionManager internal constructor(
         val snapshotOrigins =
             if (playerStateMode == PlayerStateMode.DISPOSABLE) origins.filterValues { it != localServerId }
             else origins
-        val snapshotsFuture =
-            if (snapshotOrigins.isEmpty()) {
-                CompletableFuture.completedFuture<Map<PlayerId, PlayerStateEscrow>>(emptyMap())
-            } else {
-                playerStates.findMatchSnapshots(recoveryMatchId ?: matchId, snapshotOrigins)
-            }
-        val reservation =
-            runCatching {
-                coordinator.reserve(
-                    PlayerId(first.uniqueId),
-                    PlayerId(second.uniqueId),
-                    challenge.rules,
-                    matchId,
-                    challenge.arenaSelection?.arenaId,
-                )
-            }.getOrElse { failure ->
-                result.completeExceptionally(failure)
-                return result
-            }
+        require(origins.keys == setOf(challenge.challenger, challenge.target)) {
+            "Both network duel participants must have an origin"
+        }
+        val reservation = try {
+            coordinator.reserve(
+                PlayerId(first.uniqueId),
+                PlayerId(second.uniqueId),
+                challenge.rules,
+                matchId,
+                challenge.arenaSelection?.arenaId,
+            )
+        } catch (failure: Exception) {
+            return CompletableFuture.failedFuture(failure)
+        }
         pendingStarts[first.uniqueId] = result
         pendingStarts[second.uniqueId] = result
-        reservation.thenCombine(snapshotsFuture) { match, escrows -> match to escrows }
-            .whenComplete { prepared, failure ->
-                runSync {
-                    if (failure != null) {
-                        cancelOrReleaseReservation(reservation) { match ->
-                            runCatching { coordinator.cancel(match.id, MatchEndReason.ADMIN_CANCEL) }
-                        }
-                        stopExpectingNetworkMatch(challenge)
-                        result.completeExceptionally(unwrap(failure))
-                        return@runSync
-                    }
-                    val (match, escrows) = requireNotNull(prepared)
-                    if (result.isCancelled || !first.isOnline || !second.isOnline) {
-                        runCatching { coordinator.cancel(match.id, MatchEndReason.ADMIN_CANCEL) }
-                        stopExpectingNetworkMatch(challenge)
-                        result.completeExceptionally(IllegalStateException("A player left before the network match started"))
-                        return@runSync
-                    }
-                    val decoded = escrows.map { (playerId, escrow) ->
-                        val player = requireNotNull(plugin.server.getPlayer(playerId.value))
-                        playerStates.decodeAsync(escrow, player, forArena = true).thenApply { playerId.value to it }
-                    }
-                    CompletableFuture.allOf(*decoded.toTypedArray()).whenComplete { _, decodeFailure -> runSync decoded@ {
-                    if (decodeFailure != null) {
-                        runCatching { coordinator.cancel(match.id, MatchEndReason.ADMIN_CANCEL) }
-                        result.completeExceptionally(decodeFailure)
-                        return@decoded
-                    }
-                    val stored = decoded.map(CompletableFuture<Pair<UUID, StoredPlayerSnapshot>>::join).toMap()
-                    val arenaBaselines =
-                        if (playerStateMode == PlayerStateMode.PRESERVE) {
-                            mapOf(
-                                first.uniqueId to PlayerSnapshot.capture(first),
-                                second.uniqueId to PlayerSnapshot.capture(second),
-                            )
-                        } else {
-                            emptyMap()
-                        }
-                    val returnLocations =
-                        if (playerStateMode == PlayerStateMode.DISPOSABLE) {
-                            localDisposableOrigins.keys.associate { playerId ->
-                                val player = requireNotNull(plugin.server.getPlayer(playerId.value))
-                                playerId.value to player.location.clone()
-                            }
-                        } else {
-                            emptyMap()
-                        }
-                    runCatching {
-                        prepareNewSession(
-                            match,
-                            stored,
-                            recoveryOwner = RecoveryOwner.ORIGIN_SERVERS,
-                            arenaBaselines = arenaBaselines,
-                            participantIds = setOf(first.uniqueId, second.uniqueId),
-                            returnLocations = returnLocations,
-                            policy = policy,
-                        )
-                    }.onSuccess {
-                        stopExpectingNetworkMatch(challenge)
-                        result.complete(it)
-                    }.onFailure { setupFailure ->
-                        runCatching { coordinator.cancel(match.id, MatchEndReason.ADMIN_CANCEL) }
-                        stopExpectingNetworkMatch(challenge)
-                        result.completeExceptionally(setupFailure)
-                    }
-                    } }
+        val snapshots = try {
+            if (snapshotOrigins.isEmpty()) CompletableFuture.completedFuture(emptyMap())
+            else playerStates.findMatchSnapshots(recoveryMatchId ?: matchId, snapshotOrigins)
+        } catch (failure: Exception) {
+            CompletableFuture.failedFuture(failure)
+        }
+        fun reject(failure: Throwable) {
+            result.completeExceptionally(unwrap(failure))
+        }
+        val published = publishStart(result, first.uniqueId, second.uniqueId) {
+            stopExpectingNetworkMatch(challenge)
+            if (result.isCompletedExceptionally) {
+                cancelOrReleaseReservation(reservation) { match ->
+                    if (coordinator.find(match.id) === match) coordinator.cancel(match.id, MatchEndReason.ADMIN_CANCEL)
                 }
-            }
-        result.whenComplete { _, _ ->
-            pendingStarts.remove(first.uniqueId, result)
-            pendingStarts.remove(second.uniqueId, result)
-            if (result.isCancelled) {
-                reservation.cancel(false)
-                snapshotsFuture.cancel(false)
-                stopExpectingNetworkMatch(challenge)
+                snapshots.cancel(false)
             }
         }
-        return result
+
+        // thenCombine alone waits for both inputs, even if an origin already failed
+        // while the only compatible arena will remain occupied for several rounds.
+        val ready = reservation.thenCombine(snapshots, ::Pair)
+        snapshots.whenComplete { _, failure -> if (failure != null) ready.completeExceptionally(failure) }
+        reservation.whenComplete { _, failure -> if (failure != null) ready.completeExceptionally(failure) }
+        ready.whenComplete { prepared, failure ->
+            runSync reserved@ {
+                if (result.isDone) return@reserved
+                if (failure != null) return@reserved reject(failure)
+                val (match, escrows) = requireNotNull(prepared)
+                val players = listOf(first, second)
+                fun stillCurrent() = coordinator.find(match.id) === match && players.all { player ->
+                    pendingStarts[player.uniqueId] === result && isCurrentPlayer(player)
+                }
+                if (!stillCurrent()) return@reserved reject(IllegalStateException("A player left before the network match started"))
+                val decoded = try {
+                    players.mapNotNull { player ->
+                        val escrow = escrows[PlayerId(player.uniqueId)] ?: return@mapNotNull null
+                        playerStates.decodeAsync(escrow, player, forArena = true)
+                    }
+                } catch (decodeFailure: Exception) {
+                    return@reserved reject(decodeFailure)
+                }
+                CompletableFuture.allOf(*decoded.toTypedArray()).whenComplete { _, decodeFailure ->
+                    runSync decoded@ {
+                        if (result.isDone) return@decoded
+                        if (decodeFailure != null) return@decoded reject(decodeFailure)
+                        if (!stillCurrent()) return@decoded reject(IllegalStateException("Network match preparation became stale"))
+                        try {
+                            val stored = decoded.map { it.join() }.associateBy { it.escrow.playerId.value }
+                            val baselines = if (playerStateMode == PlayerStateMode.PRESERVE) {
+                                players.associate { it.uniqueId to PlayerSnapshot.capture(it) }
+                            } else emptyMap()
+                            val locations = players.filter { PlayerId(it.uniqueId) in localDisposableOrigins }
+                                .associate { it.uniqueId to it.location.clone() }
+                            result.complete(prepareNewSession(
+                                match,
+                                stored,
+                                recoveryOwner = RecoveryOwner.ORIGIN_SERVERS,
+                                arenaBaselines = baselines,
+                                participantIds = setOf(first.uniqueId, second.uniqueId),
+                                returnLocations = locations,
+                                policy = policy,
+                            ))
+                        } catch (setupFailure: Exception) {
+                            if (sessions.containsKey(match.id)) abortSessionSetup(match, setupFailure, result)
+                            else reject(setupFailure)
+                        }
+                    }
+                }
+            }
+        }
+        return published
     }
+
+    private fun isCurrentPlayer(player: Player): Boolean =
+        player.isOnline && plugin.server.getPlayer(player.uniqueId) === player
 
     fun matchFor(player: Player): DuelMatch? =
         coordinator.findByPlayer(PlayerId(player.uniqueId))
@@ -581,25 +598,50 @@ class DuelSessionManager internal constructor(
 
     fun isKitHealthCapApplied(player: Player): Boolean = kitHealthIsolation.isApplied(player)
 
+    private fun recoveryOwnedByMatch(player: Player): Boolean =
+        isExternallyEngaged(player) || pendingStarts.containsKey(player.uniqueId) || matchFor(player) != null
+
     fun hasPendingRecovery(player: Player): Boolean =
-        playerStateMode == PlayerStateMode.PRESERVE && matchFor(player) == null &&
-            !pendingStarts.containsKey(player.uniqueId) && playerStates.isPending(player.uniqueId)
+        playerStateMode == PlayerStateMode.PRESERVE && playerStates.isPending(player.uniqueId) &&
+            !recoveryOwnedByMatch(player)
 
     fun handleJoin(player: Player) {
         if (player.uniqueId in expectedNetworkPlayers || playerStateMode == PlayerStateMode.DISPOSABLE) return
         DuelLog.debug("player-join-recovery-check", player, "player={}", player.name)
         networkLobbyPlayers -= player.uniqueId
+        // A surviving 1v1 session owns its restoration and keeps the player locked
+        // through the finale. Do not create a second lock after its quit save.
+        if (sessionByPlayer.containsKey(player.uniqueId)) return
         preparingPlayers += player.uniqueId
         discoverPendingState(player, notifyFailure = true)
+    }
+
+    private fun canContinueRecovery(
+        player: Player,
+        notifyFailure: Boolean,
+    ): Boolean {
+        if (closed || playerStateMode == PlayerStateMode.DISPOSABLE || !isCurrentPlayer(player)) return false
+        if (sessionByPlayer.containsKey(player.uniqueId)) {
+            preparingPlayers -= player.uniqueId
+            return false
+        }
+        // Group admission can outlive a disconnect while its atomic save commits.
+        // Keep the new connection frozen and read only once the old owner releases it.
+        if (!isExternallyEngaged(player)) return true
+        plugin.server.scheduler.runTaskLater(plugin, Runnable {
+            if (player.uniqueId in preparingPlayers) discoverPendingState(player, notifyFailure)
+        }, RECOVERY_READY_POLL_TICKS)
+        return false
     }
 
     private fun discoverPendingState(
         player: Player,
         notifyFailure: Boolean,
     ) {
-        if (playerStateMode == PlayerStateMode.DISPOSABLE) return
+        if (!canContinueRecovery(player, notifyFailure)) return
         playerStates.discover(player.uniqueId).whenComplete { escrow, lookupFailure ->
             runSync {
+                if (!canContinueRecovery(player, notifyFailure)) return@runSync
                 if (lookupFailure != null) {
                     DuelLog.warn(
                         "recovery-discovery-failed",
@@ -648,7 +690,7 @@ class DuelSessionManager internal constructor(
 
     fun requestRecovery(player: Player): Boolean {
         if (playerStateMode == PlayerStateMode.DISPOSABLE) return false
-        if (matchFor(player) != null || pendingStarts.containsKey(player.uniqueId)) return false
+        if (recoveryOwnedByMatch(player)) return false
         networkLobbyPlayers -= player.uniqueId
         val escrow = playerStates.pending(player.uniqueId) ?: return false
         preparingPlayers += player.uniqueId
@@ -664,7 +706,7 @@ class DuelSessionManager internal constructor(
         if (playerStateMode == PlayerStateMode.DISPOSABLE) {
             return CompletableFuture.completedFuture(AdminRecoveryResult(AdminRecoveryStatus.NO_SNAPSHOT))
         }
-        if (matchFor(player) != null || pendingStarts.containsKey(player.uniqueId)) {
+        if (recoveryOwnedByMatch(player)) {
             return CompletableFuture.completedFuture(AdminRecoveryResult(AdminRecoveryStatus.BUSY))
         }
         val pending = playerStates.pending(player.uniqueId)
@@ -684,6 +726,10 @@ class DuelSessionManager internal constructor(
         val result = CompletableFuture<AdminRecoveryResult>()
         playerStates.latestRetained(player.uniqueId).whenComplete { retained, failure ->
             runSync {
+                if (!canReplayRetained(player)) {
+                    result.complete(AdminRecoveryResult(AdminRecoveryStatus.BUSY))
+                    return@runSync
+                }
                 if (failure != null) {
                     result.completeExceptionally(unwrap(failure))
                     return@runSync
@@ -710,12 +756,13 @@ class DuelSessionManager internal constructor(
         escrow: PlayerStateEscrow,
     ) {
         scheduleRecoveryWindow(player) {
+            if (!canContinueRecovery(player, notifyFailure = false)) return@scheduleRecoveryWindow
             if (playerStates.pending(player.uniqueId) != escrow) {
                 preparingPlayers -= player.uniqueId
                 return@scheduleRecoveryWindow
             }
             playerStates.decodeAsync(escrow, player).whenComplete { stored, failure -> runSync {
-                if (!player.isOnline || playerStates.pending(player.uniqueId) !== escrow) return@runSync
+                if (!canContinueRecovery(player, notifyFailure = false) || playerStates.pending(player.uniqueId) !== escrow) return@runSync
                 if (failure == null && stored != null) {
                     if (escrow.inventoryReplaced && !stored.state.inventoryMatches(player)) {
                         player.sendMessage(locales.notice(player, "session.recovering"))
@@ -785,12 +832,20 @@ class DuelSessionManager internal constructor(
         )
     }
 
+    private fun canReplayRetained(player: Player): Boolean =
+        !closed && isCurrentPlayer(player) && !recoveryOwnedByMatch(player) && !playerStates.isPending(player.uniqueId)
+
     private fun replayRetained(
         player: Player,
         escrow: PlayerStateEscrow,
         result: CompletableFuture<AdminRecoveryResult>,
     ) {
         playerStates.decodeAsync(escrow, player).whenComplete { stored, decodeFailure -> runSync {
+            if (!canReplayRetained(player)) {
+                if (isCurrentPlayer(player)) preparingPlayers -= player.uniqueId
+                result.complete(AdminRecoveryResult(AdminRecoveryStatus.BUSY))
+                return@runSync
+            }
             val replayed = if (decodeFailure != null) Result.failure(decodeFailure) else runCatching {
                 requireNotNull(stored).state.restore(player, ::teleportInternally)
                 playerDataSaver(player)
@@ -1029,7 +1084,7 @@ class DuelSessionManager internal constructor(
         remoteRecoveryTokens.remove(player.uniqueId)
         networkLobbyPlayers -= player.uniqueId
         playerStates.forgetRemotePending(player.uniqueId)
-        pendingStarts[player.uniqueId]?.cancel(false)
+        if (!sessionByPlayer.containsKey(player.uniqueId)) pendingStarts[player.uniqueId]?.cancel(false)
         val match = matchFor(player)
         if (match?.rules?.kitId?.let(kits::get)?.magic == true) resetMagicDuelPlayers(listOf(player.uniqueId))
         if (match == null) {
@@ -1069,10 +1124,7 @@ class DuelSessionManager internal constructor(
     }
 
     fun handleForfeit(player: Player): Boolean {
-        pendingStarts[player.uniqueId]?.let { pending ->
-            pending.cancel(false)
-            return true
-        }
+        if (!sessionByPlayer.containsKey(player.uniqueId) && pendingStarts[player.uniqueId]?.cancel(false) == true) return true
         val match = matchFor(player) ?: return false
         DuelLog.info("match-forfeit", match.id, player, "player={} state={}", player.name, match.state)
         if (preparingPlayers.contains(player.uniqueId) && sessions[match.id] == null) {
@@ -1266,36 +1318,19 @@ class DuelSessionManager internal constructor(
             )
         sessions[match.id] = session
         session.participantIds.forEach { sessionByPlayer[it] = match.id }
-        try {
-            prepareRound(match)
-            session.participantIds.forEach { networkLobbyPlayers -= it }
-            coordinator.beginCountdown(match.id)
-            scheduleCountdown(match.id)
-            return coordinator.find(match.id) ?: error("Match disappeared during Paper setup")
-        } catch (failure: Throwable) {
-            DuelLog.warn(
-                "session-prepare-failed",
-                match.id,
-                "error_type={} error={}",
-                failure.javaClass.simpleName,
-                failure.message,
-            )
-            restoreArenaBlocks(session).whenComplete { _, cleanupFailure -> runSync {
-                if (cleanupFailure == null) {
-                    sessions.remove(match.id, session)
-                    session.participantIds.forEach { sessionByPlayer.remove(it, match.id) }
-                }
-            } }
-            hideMatchDisplay(session)
-            teleportStabilizationTasks.remove(match.id)?.cancel()
-            healthIsolationTasks.remove(match.id)?.cancel()
-            session.participantIds.forEach { playerId ->
-                plugin.server.getPlayer(playerId)?.let(kitHealthIsolation::clear)
-            }
-            if (session.playerStateMode == PlayerStateMode.DISPOSABLE) cleanupDisposableParticipants(session, returnToOrigin = true)
-            if (session.recoveryOwner == RecoveryOwner.ARENA_SERVER) restore(session)
-            throw failure
-        }
+        prepareRound(match)
+        session.participantIds.forEach { networkLobbyPlayers -= it }
+        val countdown = coordinator.beginCountdown(match.id)
+        scheduleCountdown(match.id)
+        return countdown
+    }
+
+    /** Keep ownership after a partial kit/teleport change. The caller may transfer players as soon as start fails. */
+    private fun abortSessionSetup(match: DuelMatch, failure: Throwable, start: CompletableFuture<DuelMatch>) {
+        val session = requireNotNull(sessions[match.id])
+        DuelLog.warn("session-prepare-failed", match.id, "error_type={}", failure.javaClass.simpleName)
+        session.failedStart = FailedStart(start, failure)
+        finish(coordinator.cancelRetainingResources(match.id, MatchEndReason.ADMIN_CANCEL))
     }
 
     private fun prepareRound(match: DuelMatch) {
@@ -1780,15 +1815,13 @@ class DuelSessionManager internal constructor(
         updated: DuelMatch?,
         failure: Throwable?,
     ) {
-        val session = sessions[matchId]
+        val session = sessions[matchId] ?: return
         objectiveTasks.remove(matchId)?.cancel()
         matchDisplayTasks.remove(matchId)?.cancel()
-        val cleanup = session?.let(::restoreArenaBlocks) ?: CompletableFuture.completedFuture(Unit)
-        cleanup.whenComplete { _, cleanupFailure -> runSync {
-            if (cleanupFailure != null) {
-                announcePersistenceFailure(matchId, unwrap(cleanupFailure))
-            } else completeRoundAfterCleanup(matchId, winner, updated, failure)
-        } }
+        restoreArenaBlocks(session).thenRun {
+            if (sessions[matchId] !== session || (updated != null && coordinator.find(matchId) !== updated)) return@thenRun
+            completeRoundAfterCleanup(matchId, winner, updated, failure)
+        }
     }
 
     private fun completeRoundAfterCleanup(matchId: MatchId, winner: PlayerId, updated: DuelMatch?, failure: Throwable?) {
@@ -1819,10 +1852,16 @@ class DuelSessionManager internal constructor(
             )
             announceRound(updated, winner)
             plugin.server.scheduler.runTaskLater(plugin, Runnable {
-                val current = coordinator.find(updated.id)
-                if (current?.state == MatchState.COUNTDOWN) {
-                    prepareRound(current)
-                    scheduleCountdown(current.id)
+                if (closed || sessions[matchId] !== session || coordinator.find(matchId) !== updated) return@Runnable
+                try {
+                    prepareRound(updated)
+                    scheduleCountdown(matchId)
+                } catch (failure: RuntimeException) {
+                    if (failure is java.util.concurrent.CancellationException) throw failure
+                    DuelLog.warn("round-prepare-failed", matchId, "error_type={}", failure.javaClass.simpleName)
+                    if (coordinator.find(matchId) === updated) {
+                        finish(coordinator.cancelRetainingResources(matchId, MatchEndReason.ADMIN_CANCEL))
+                    }
                 }
             }, session?.policy?.seriesRoundIntermissionTicks ?: seriesRoundIntermissionTicks)
         } else if (updated != null) {
@@ -1854,9 +1893,7 @@ class DuelSessionManager internal constructor(
             return
         }
         if (session.modifiedBlocks.isNotEmpty() || session.arenaCleanup != null) {
-            restoreArenaBlocks(session).whenComplete { _, failure -> runSync {
-                if (failure == null) finish(match) else announcePersistenceFailure(match.id, unwrap(failure))
-            } }
+            restoreArenaBlocks(session).thenRun { if (sessions[match.id] === session) finish(match) }
             return
         }
         if (!session.finishing.compareAndSet(false, true)) return
@@ -1966,7 +2003,10 @@ class DuelSessionManager internal constructor(
         runCatching { releaseGameplayResources(match) }
             .onSuccess { released ->
                 DuelLog.info("match-released", match.id, "released={}", released)
-                if (released) {
+                val failedStart = session.failedStart
+                if (failedStart != null) {
+                    failedStart.completion.completeExceptionally(failedStart.failure)
+                } else if (released) {
                     val listeners = if (match.state == MatchState.CANCELLED) cancellationListeners else completionListeners
                     listeners.forEach { listener ->
                         runCatching { listener(match) }
@@ -2160,6 +2200,13 @@ class DuelSessionManager internal constructor(
             val player = plugin.server.getPlayer(playerId) ?: return@forEach
             runCatching {
                 kitHealthIsolation.clear(player)
+                if (session.failedStart != null && session.playerStateMode == PlayerStateMode.PRESERVE) {
+                    // This is the host state from just before preparation. The origin still owns its escrow.
+                    session.arenaBaselines.getValue(playerId).restore(player, ::teleportInternally)
+                    playerDataSaver(player)
+                    session.postMatchMovedPlayers += playerId
+                    return@runCatching
+                }
                 if (session.playerStateMode == PlayerStateMode.DISPOSABLE) {
                     clearDisposableCombatState(player)
                 } else {
@@ -2240,20 +2287,41 @@ class DuelSessionManager internal constructor(
         return cleaned
     }
 
+    /**
+     * One Paper-owned barrier per rollback. Clear the guard before notifying waiters,
+     * since CompletableFuture may run the most recently attached callback first.
+     * Keep the arena reserved on failure and retry only the unacknowledged cleanup.
+     */
     private fun restoreArenaBlocks(session: PaperSession): CompletableFuture<Unit> {
         session.arenaCleanup?.let { return it }
-        val cleanup = blockRollback?.restore(session.matchId, session.modifiedBlocks)
-            ?: runCatching {
-                session.modifiedBlocks.values.toList().asReversed().forEach { check(it.update(true, false)) }
-                session.modifiedBlocks.clear()
-            }.fold({ CompletableFuture.completedFuture(Unit) }, { CompletableFuture.failedFuture(it) })
-        session.arenaCleanup = cleanup
-        cleanup.whenComplete { _, failure -> runSync {
-            if (failure == null && session.arenaCleanup === cleanup) session.arenaCleanup = null
-            if (failure != null) plugin.logger.log(java.util.logging.Level.SEVERE,
-                "Arena cleanup failed; the arena remains reserved and before-images remain recoverable", failure)
-        } }
-        return cleanup
+        val barrier = CompletableFuture<Unit>()
+        session.arenaCleanup = barrier
+        fun attempt(first: Boolean) {
+            if (closed || sessions[session.matchId] !== session || session.arenaCleanup !== barrier) return
+            val cleanup = try {
+                blockRollback?.restore(session.matchId, session.modifiedBlocks) ?: run {
+                    session.modifiedBlocks.entries.toList().asReversed().forEach { (key, state) ->
+                        check(state.update(true, false))
+                        session.modifiedBlocks.remove(key)
+                    }
+                    CompletableFuture.completedFuture(Unit)
+                }
+            } catch (failure: Exception) {
+                CompletableFuture.failedFuture(failure)
+            }
+            cleanup.whenComplete { _, failure -> runSync {
+                if (failure == null) {
+                    session.arenaCleanup = null
+                    barrier.complete(Unit)
+                } else {
+                    if (first) DuelLog.warn("arena-cleanup-retry", session.matchId,
+                        "arena_held=true error_type={}", unwrap(failure).javaClass.simpleName)
+                    plugin.server.scheduler.runTaskLater(plugin, Runnable { attempt(false) }, RECOVERY_RETRY_TICKS)
+                }
+            } }
+        }
+        attempt(true)
+        return barrier
     }
 
     private fun restore(session: PaperSession, completedMatch: DuelMatch? = null): Boolean {
@@ -2446,6 +2514,8 @@ class DuelSessionManager internal constructor(
 
     private fun unwrap(failure: Throwable): Throwable = failure.cause ?: failure
 
+    private data class FailedStart(val completion: CompletableFuture<DuelMatch>, val failure: Throwable)
+
     private data class PaperSession(
         val matchId: MatchId,
         val snapshots: Map<UUID, StoredPlayerSnapshot>,
@@ -2469,6 +2539,7 @@ class DuelSessionManager internal constructor(
         var suddenDeathStarted: Boolean = false,
         var roundsPrepared: Int = 0,
         var returnDestinationReady: Boolean = false,
+        var failedStart: FailedStart? = null,
         var arenaCleanup: CompletableFuture<Unit>? = null,
         val finishing: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(),
     ) {

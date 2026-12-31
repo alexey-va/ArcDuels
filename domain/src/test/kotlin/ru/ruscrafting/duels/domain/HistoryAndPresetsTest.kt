@@ -6,6 +6,8 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 
 class HistoryAndPresetsTest : StringSpec({
     "history keeps complete replayable rules, perspective and head to head" {
@@ -62,11 +64,12 @@ class HistoryAndPresetsTest : StringSpec({
         }
     }
 
-    "five preset slots overwrite and delete without changing the normal setup flow" {
+    "preset creation, replacement and deletion compare the stored millisecond snapshot" {
         val repository = InMemoryStatisticsRepository()
         val player = PlayerId(UUID.randomUUID())
-        val initial = DuelPreset(player, 1, DuelRules(DuelMode.OWN_INVENTORY), null, Instant.parse("2026-08-15T12:00:00.123456Z"))
-        repository.savePreset(initial).get()
+        val initial = DuelPreset(player, 1, DuelRules(DuelMode.OWN_INVENTORY), null, Instant.parse("2026-08-15T12:00:00.123999Z"))
+        repository.compareAndSet(player, 1, null, initial).get() shouldBe true
+        repository.compareAndSet(player, 1, null, initial).get() shouldBe false
         repository.presets(player).get().single().updatedAt shouldBe Instant.parse("2026-08-15T12:00:00.123Z")
 
         val replacement =
@@ -77,12 +80,58 @@ class HistoryAndPresetsTest : StringSpec({
                 ArenaSelection(ServerId("spawn"), ArenaId("kit-test")),
                 Instant.parse("2026-08-15T12:01:00Z"),
             )
-        repository.savePreset(replacement).get()
+        repository.compareAndSet(player, 1, initial, replacement).get() shouldBe true
+        repository.compareAndSet(player, 1, replacement.copy(updatedAt = initial.updatedAt), null).get() shouldBe false
         repository.presets(player).get() shouldContainExactly listOf(replacement)
-        repository.deletePreset(player, 1).get() shouldBe true
-        repository.deletePreset(player, 1).get() shouldBe false
-        shouldThrow<IllegalArgumentException> {
-            DuelPreset(player, MAX_DUEL_PRESETS + 1, DuelRules(DuelMode.OWN_INVENTORY), null, Instant.EPOCH)
+        repository.compareAndSet(player, 1, replacement, null).get() shouldBe true
+        repository.compareAndSet(player, 1, replacement, null).get() shouldBe false
+        repository.compareAndSet(player, 1, replacement, initial).get() shouldBe false
+        repository.presets(player).get() shouldContainExactly emptyList()
+    }
+
+    "a stale delete cannot erase a replacement made within the same millisecond" {
+        val repository = InMemoryStatisticsRepository()
+        val player = PlayerId(UUID.randomUUID())
+        val initial = DuelPreset(player, 1, DuelRules(DuelMode.OWN_INVENTORY), null, Instant.parse("2026-08-15T12:00:00.123Z"))
+        val newer = initial.copy(rules = initial.rules.copy(bestOf = 3))
+        repository.compareAndSet(player, 1, null, initial).get() shouldBe true
+        val expected = repository.presets(player).get().single()
+        repository.compareAndSet(player, 1, initial, newer).get() shouldBe true
+        repository.compareAndSet(player, 1, expected, null).get() shouldBe false
+        repository.compareAndSet(player, 1, expected, initial).get() shouldBe false
+        repository.presets(player).get() shouldContainExactly listOf(newer)
+    }
+
+    "concurrent saves from the same preset screen commit exactly one replacement" {
+        val repository = InMemoryStatisticsRepository()
+        val player = PlayerId(UUID.randomUUID())
+        val initial = DuelPreset(player, 1, DuelRules(DuelMode.OWN_INVENTORY), null, Instant.EPOCH)
+        repository.compareAndSet(player, 1, null, initial).join() shouldBe true
+        val committed = Executors.newFixedThreadPool(4).use { executor ->
+            List(32) { index ->
+                val next = initial.copy(updatedAt = initial.updatedAt.plusMillis(index + 1L))
+                CompletableFuture.supplyAsync({
+                    if (repository.compareAndSet(player, 1, initial, next).join()) next else null
+                }, executor)
+            }.mapNotNull { it.join() }
         }
+        committed.size shouldBe 1
+        repository.presets(player).join() shouldContainExactly committed
+    }
+
+    "preset changes reject snapshots for a different key without touching either slot" {
+        val repository = InMemoryStatisticsRepository()
+        val player = PlayerId(UUID.randomUUID())
+        val other = PlayerId(UUID.randomUUID())
+        val preset = DuelPreset(player, 1, DuelRules(DuelMode.OWN_INVENTORY), null, Instant.EPOCH)
+        repository.compareAndSet(player, 1, null, preset).get() shouldBe true
+        shouldThrow<IllegalArgumentException> { repository.compareAndSet(other, 1, preset, null) }
+        shouldThrow<IllegalArgumentException> { repository.compareAndSet(player, 1, preset, preset.copy(slot = 2)) }
+        shouldThrow<IllegalArgumentException> { repository.compareAndSet(player, 0, null, null) }
+        shouldThrow<IllegalArgumentException> {
+            preset.copy(slot = MAX_DUEL_PRESETS + 1)
+        }
+        repository.presets(player).get() shouldContainExactly listOf(preset)
+        repository.presets(other).get() shouldContainExactly emptyList()
     }
 })

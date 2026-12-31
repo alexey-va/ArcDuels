@@ -85,6 +85,17 @@ class ArcDuelsRuntimeSettingsTest : StringSpec({
         }
     }
 
+    "retired menu materials and arena chat timeout have no effect on startup or restart state" {
+        val current = MemoryConfiguration().apply { set("gui.history-limit", 25) }
+        val active = ArcDuelsRuntimeSettings.parse(current)
+        current.set("gui.items.background.material", 7)
+        current.set("gui.arena-name-input-timeout-seconds", 0)
+
+        val legacy = ArcDuelsRuntimeSettings.parse(current)
+        legacy.settings shouldBe active.settings
+        legacy.restartRequiredComparedTo(active) shouldBe emptySet()
+    }
+
     "missing runtime keys use documented safe defaults" {
         val candidate = ArcDuelsRuntimeSettings.parse(MemoryConfiguration())
 
@@ -109,7 +120,6 @@ class ArcDuelsRuntimeSettingsTest : StringSpec({
                 multiplayerFinishDelayTicks = 60L,
                 multiplayerDefaultLayout = MultiplayerLayout.FREE_FOR_ALL,
                 multiplayerDefaultKitPolicy = MultiplayerKitPolicy.SHARED,
-                guiArenaNameInputTimeout = Duration.ofSeconds(60),
                 guiLeaderboardLimit = 100,
                 guiHistoryLimit = 100,
             )
@@ -139,7 +149,6 @@ class ArcDuelsRuntimeSettingsTest : StringSpec({
                 set("multiplayer.defaults.layout", "three_teams")
                 set("multiplayer.defaults.kit-policy", "per_player")
                 set("multiplayer.defaults.kit", "axe")
-                set("gui.arena-name-input-timeout-seconds", 90L)
                 set("gui.leaderboard-limit", 75)
                 set("gui.history-limit", 80)
             }
@@ -165,7 +174,6 @@ class ArcDuelsRuntimeSettingsTest : StringSpec({
                 multiplayerFinishDelayTicks = 120L,
                 multiplayerDefaultLayout = MultiplayerLayout.THREE_TEAMS,
                 multiplayerDefaultKitPolicy = MultiplayerKitPolicy.PER_PLAYER,
-                guiArenaNameInputTimeout = Duration.ofSeconds(90),
                 guiLeaderboardLimit = 75,
                 guiHistoryLimit = 80,
             )
@@ -188,7 +196,6 @@ class ArcDuelsRuntimeSettingsTest : StringSpec({
                 Triple("redis.transfer-timeout-seconds", 10L, 120L),
                 Triple("multiplayer.invitation-timeout-seconds", 5L, 600L),
                 Triple("multiplayer.finish-delay-ticks", 0L, 200L),
-                Triple("gui.arena-name-input-timeout-seconds", 5L, 300L),
                 Triple("gui.leaderboard-limit", 1, 100),
                 Triple("gui.history-limit", 1, 100),
             )
@@ -216,7 +223,6 @@ class ArcDuelsRuntimeSettingsTest : StringSpec({
                 "redis.transfer-timeout-seconds" to 121L,
                 "multiplayer.invitation-timeout-seconds" to 601L,
                 "multiplayer.finish-delay-ticks" to 201L,
-                "gui.arena-name-input-timeout-seconds" to 301L,
                 "gui.leaderboard-limit" to 0,
                 "gui.history-limit" to 101,
             )

@@ -7,21 +7,52 @@ import org.bukkit.attribute.Attribute
 import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
 import org.bukkit.command.RemoteConsoleCommandSender
+import org.bukkit.configuration.ConfigurationSection
+import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.whenCompleteSync
+import ru.arc.persistence.AtomicFileStore
 import ru.ruscrafting.duels.domain.ArenaId
 import ru.ruscrafting.duels.domain.DuelObjectiveType
 import ru.ruscrafting.duels.domain.PlayerId
 import ru.ruscrafting.duels.domain.ServerId
+import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 
 internal fun CommandSender.isDuelConsole() = this is ConsoleCommandSender && this !is RemoteConsoleCommandSender
 
-private const val ADMIN_PERMISSION = "arcduels.admin"
-internal fun CommandSender.canManageDuels() = isDuelConsole() || (this is Player && isOnline && hasPermission(ADMIN_PERMISSION))
+internal const val DUEL_ADMIN_PERMISSION = "arcduels.admin"
+internal fun CommandSender.canManageDuels() = isDuelConsole() || (this is Player && isOnline && hasPermission(DUEL_ADMIN_PERMISSION))
+
+internal enum class DuelAdminResult { APPLIED, REJECTED, SAVE_FAILED, RELOAD_REQUIRED }
+
+internal enum class DuelConfigWrite { SAVED, RECHECKED, UNCONFIRMED }
+
+internal fun persistDuelConfiguration(root: Path, snapshot: Map<String, Any>): DuelConfigWrite {
+    val text = YamlConfiguration().apply { snapshot.forEach(::set) }.saveToString()
+    val store = AtomicFileStore(root, Path.of("config.yml"), 8L * 1024 * 1024,
+        { value: String -> value.toByteArray(Charsets.UTF_8) }, { bytes -> bytes.toString(Charsets.UTF_8) },
+        { value -> YamlConfiguration().loadFromString(value) })
+    return writeDuelConfiguration(store, text)
+}
+
+/** Atomic replacement may have succeeded before fsync or readback failed. Never blindly replay a write. */
+internal fun writeDuelConfiguration(store: AtomicFileStore<String>, text: String): DuelConfigWrite {
+    val before = store.loadOrNull()
+    return try {
+        if (store.write(text) == text) DuelConfigWrite.SAVED else DuelConfigWrite.UNCONFIRMED
+    } catch (failure: Exception) {
+        val actual = runCatching { store.loadOrNull() }.getOrElse { return DuelConfigWrite.UNCONFIRMED }
+        when (actual) {
+            before -> throw failure
+            text -> DuelConfigWrite.RECHECKED
+            else -> DuelConfigWrite.UNCONFIRMED
+        }
+    }
+}
 
 internal class DuelAdminCommand(
     private val plugin: JavaPlugin,
@@ -35,25 +66,48 @@ internal class DuelAdminCommand(
     private val startupServerId: ServerId = ServerId(plugin.config.getString("server-id", plugin.server.name)!!),
     private val configurationBusy: () -> Boolean = { false },
     private val multiplayerSessions: MultiplayerSessionManager? = null,
-    private val saveAsync: (() -> CompletableFuture<Unit>)? = null,
+    // Standalone command fixtures are synchronous. ArcDuelsPlugin always supplies its bounded worker.
+    private val saveAsync: (Map<String, Any>) -> CompletableFuture<DuelConfigWrite> = { snapshot ->
+        CompletableFuture.completedFuture(persistDuelConfiguration(plugin.dataFolder.toPath(), snapshot))
+    },
     private val maintenanceScope: LifecycleTaskScope? = null,
     private val runtimeDetails: () -> List<Pair<String, Any?>> = { emptyList() },
 ) {
     private val miniMessage = MiniMessage.miniMessage()
     private var saving = false
+    private var onMaintenanceFinished: ((DuelAdminResult) -> Unit)? = null
+    private var outcome = DuelAdminResult.REJECTED
+    private var requiresReload = false
 
+    /**
+     * Configuration changes are serialized on Paper. Wait for the complete save → reload →
+     * possible rollback chain. A rejected click must never take another writer's callback.
+     */
     fun execute(
         sender: CommandSender,
         args: List<String>,
-        afterReload: (() -> Unit)? = null,
+        afterMaintenance: ((DuelAdminResult) -> Unit)? = null,
     ) {
+        val alreadySaving = saving
+        if (!alreadySaving) outcome = DuelAdminResult.REJECTED
+        dispatch(sender, args)
+        if (afterMaintenance != null) {
+            when {
+                alreadySaving -> afterMaintenance(DuelAdminResult.REJECTED)
+                saving -> onMaintenanceFinished = afterMaintenance
+                else -> afterMaintenance(outcome)
+            }
+        }
+    }
+
+    private fun dispatch(sender: CommandSender, args: List<String>) {
         val action = args.firstOrNull()?.lowercase()
         if (action == "debug" && !sender.isDuelConsole()) {
             sender.sendMessage(message(sender, "admin.unavailable"))
             return
         }
         if (!sender.canManageDuels()) {
-            sender.sendMessage(message(sender, "admin.no-permission", LocaleService.text("permission", ADMIN_PERMISSION)))
+            sender.sendMessage(message(sender, "admin.no-permission", LocaleService.text("permission", DUEL_ADMIN_PERMISSION)))
             return
         }
         if (action == "debug" || action == "qa" && sender is Player) {
@@ -81,7 +135,7 @@ internal class DuelAdminCommand(
                 if (action == null) sender.sendMessage(message(sender, "admin.actions"))
             }
             "recover" -> recover(sender, args)
-            "reload" -> reload(sender, afterReload)
+            "reload" -> reload(sender)
             "arena" -> arena(sender, args.drop(1))
             else -> help(sender)
         }
@@ -132,16 +186,18 @@ internal class DuelAdminCommand(
                     sender.sendMessage(message(sender, "admin.arena-exists", LocaleService.text("arena", id.value)))
                     return
                 }
-                plugin.config.set("$path.enabled", false)
-                plugin.config.set("$path.$ARENA_LOADOUTS_PATH", ArenaLoadoutSelection.ALL.modes.map { it.name })
-                plugin.config.set("$path.$ARENA_OBJECTIVES_PATH", DuelObjectiveType.entries.map { it.name })
-                plugin.config.set("$path.bounds.min.x", player.location.x - DEFAULT_ARENA_HALF_SIZE)
-                plugin.config.set("$path.bounds.min.y", player.world.minHeight.toDouble())
-                plugin.config.set("$path.bounds.min.z", player.location.z - DEFAULT_ARENA_HALF_SIZE)
-                plugin.config.set("$path.bounds.max.x", player.location.x + DEFAULT_ARENA_HALF_SIZE)
-                plugin.config.set("$path.bounds.max.y", player.world.maxHeight.toDouble())
-                plugin.config.set("$path.bounds.max.z", player.location.z + DEFAULT_ARENA_HALF_SIZE)
-                saveConfiguration(sender) {
+                val changes = mapOf(
+                    "$path.enabled" to false,
+                    "$path.$ARENA_LOADOUTS_PATH" to ArenaLoadoutSelection.ALL.modes.map { it.name },
+                    "$path.$ARENA_OBJECTIVES_PATH" to DuelObjectiveType.entries.map { it.name },
+                    "$path.bounds.min.x" to player.location.x - DEFAULT_ARENA_HALF_SIZE,
+                    "$path.bounds.min.y" to player.world.minHeight.toDouble(),
+                    "$path.bounds.min.z" to player.location.z - DEFAULT_ARENA_HALF_SIZE,
+                    "$path.bounds.max.x" to player.location.x + DEFAULT_ARENA_HALF_SIZE,
+                    "$path.bounds.max.y" to player.world.maxHeight.toDouble(),
+                    "$path.bounds.max.z" to player.location.z + DEFAULT_ARENA_HALF_SIZE,
+                )
+                saveConfiguration(sender, changes) {
                     sender.sendMessage(message(sender, "admin.arena-created", LocaleService.text("arena", id.value)))
                     player.sendActionBar(message(player, "admin.arena-editing", LocaleService.text("arena", id.value)))
                 }
@@ -152,8 +208,8 @@ internal class DuelAdminCommand(
                 val id = existingId(sender, args.getOrNull(1)) ?: return
                 val point = parsePoint(sender, args.getOrNull(2)) ?: return
                 val path = "arenas.${id.value}"
-                writeLocation("$path.${if (point == 1) "first-spawn" else "second-spawn"}", player.location)
-                disableWhileEditing(path, id, sender) {
+                val spawn = if (point == 1) "first-spawn" else "second-spawn"
+                saveDisabled(sender, id, locationFields("$path.$spawn", player.location)) {
                     sender.sendMessage(message(sender, "admin.spawn-saved", LocaleService.text("point", point), LocaleService.text("arena", id.value)))
                 }
             }
@@ -162,8 +218,7 @@ internal class DuelAdminCommand(
                 if (!requireIdle(sender)) return
                 val id = existingId(sender, args.getOrNull(1)) ?: return
                 val path = "arenas.${id.value}"
-                writeLocation("$path.lobby", player.location)
-                disableWhileEditing(path, id, sender) {
+                saveDisabled(sender, id, locationFields("$path.lobby", player.location)) {
                     sender.sendMessage(message(sender, "admin.lobby-saved", LocaleService.text("arena", id.value)))
                 }
             }
@@ -179,10 +234,12 @@ internal class DuelAdminCommand(
                 val point = parsePoint(sender, args.getOrNull(2)) ?: return
                 val path = "arenas.${id.value}"
                 val corner = if (point == 1) "min" else "max"
-                plugin.config.set("$path.bounds.$corner.x", player.location.x)
-                plugin.config.set("$path.bounds.$corner.y", player.location.y)
-                plugin.config.set("$path.bounds.$corner.z", player.location.z)
-                disableWhileEditing(path, id, sender) {
+                val changes = mapOf(
+                    "$path.bounds.$corner.x" to player.location.x,
+                    "$path.bounds.$corner.y" to player.location.y,
+                    "$path.bounds.$corner.z" to player.location.z,
+                )
+                saveDisabled(sender, id, changes) {
                     sender.sendMessage(message(sender, "admin.corner-saved", LocaleService.text("point", point), LocaleService.text("arena", id.value)))
                 }
             }
@@ -197,10 +254,9 @@ internal class DuelAdminCommand(
                     return
                 }
                 val path = "arenas.${id.value}"
-                writeLocation("$path.hill.center", player.location)
-                plugin.config.set("$path.hill.radius", radius)
-                plugin.config.set("$path.hill.height", height)
-                disableWhileEditing(path, id, sender) {
+                val changes = locationFields("$path.hill.center", player.location) +
+                    mapOf("$path.hill.radius" to radius, "$path.hill.height" to height)
+                saveDisabled(sender, id, changes) {
                     sender.sendMessage(message(sender, "admin.hill-saved", LocaleService.text("arena", id.value), LocaleService.text("radius", radius), LocaleService.text("height", height)))
                 }
             }
@@ -228,17 +284,17 @@ internal class DuelAdminCommand(
             return
         }
         val path = "arenas.${id.value}"
-        plugin.config.set("$path.$ARENA_LOADOUTS_PATH", selection.modes.map { it.name })
-        saveConfiguration(sender) { refreshCatalog(sender, plugin.config.getBoolean("$path.enabled")) {
-        sender.sendMessage(
-            message(
-                sender,
-                "admin.loadouts-saved",
-                LocaleService.text("arena", id.value),
-                LocaleService.component("loadout", message(sender, "admin.loadouts-${selection.name.lowercase()}")),
-            ),
-        )
-        } }
+        val changes = mapOf("$path.$ARENA_LOADOUTS_PATH" to selection.modes.map { it.name })
+        saveRules(sender, path, changes) {
+            sender.sendMessage(
+                message(
+                    sender,
+                    "admin.loadouts-saved",
+                    LocaleService.text("arena", id.value),
+                    LocaleService.component("loadout", message(sender, "admin.loadouts-${selection.name.lowercase()}")),
+                ),
+            )
+        }
     }
 
     private fun setObjectives(
@@ -260,10 +316,17 @@ internal class DuelAdminCommand(
             return
         }
         val path = "arenas.${id.value}"
-        plugin.config.set("$path.$ARENA_OBJECTIVES_PATH", objectives.map { it.name })
-        saveConfiguration(sender) { refreshCatalog(sender, plugin.config.getBoolean("$path.enabled")) {
+        val changes = mapOf("$path.$ARENA_OBJECTIVES_PATH" to objectives.map { it.name })
+        saveRules(sender, path, changes) {
             sender.sendMessage(message(sender, "admin.objectives-saved", LocaleService.text("arena", id.value)))
-        } }
+        }
+    }
+
+    private fun saveRules(sender: CommandSender, path: String, changes: Map<String, Any>, done: () -> Unit) {
+        val enabled = plugin.config.getBoolean("$path.enabled")
+        saveConfiguration(sender, changes, reload = enabled) {
+            if (enabled) refreshCatalog(sender) { done() } else done()
+        }
     }
 
     private fun setEnabled(
@@ -275,20 +338,20 @@ internal class DuelAdminCommand(
         val id = existingId(sender, rawId) ?: return
         val path = "arenas.${id.value}"
         if (!enabled) {
-            plugin.config.set("$path.enabled", false)
-            val count = arenas.disable(id)
-            saveConfiguration(sender) {
+            saveDisabled(sender, id, emptyMap()) { count ->
                 sender.sendMessage(message(sender, "admin.arena-disabled", LocaleService.text("arena", id.value), LocaleService.text("count", count)))
             }
             return
         }
-        normalizeBounds(path)
-        plugin.config.set("$path.enabled", true)
-        saveConfiguration(sender) {
-            refreshCatalog(sender, true, onFailure = { failure ->
-                plugin.config.set("$path.enabled", false)
-                arenas.disable(id)
-                saveConfiguration(sender) {
+        val changes = normalizedBounds(path) + ("$path.enabled" to true)
+        val previous = changes.keys.associateWith(plugin.config::get)
+        saveConfiguration(sender, changes, reload = true) {
+            refreshCatalog(sender, onFailure = { failure ->
+                // The live reloader never publishes a bad candidate. The synchronous catalog
+                // path reads the live tree directly and needs its old values restored here.
+                if (reloadAction == null) previous.forEach(plugin.config::set)
+                saveConfiguration(sender, emptyMap(), rollback = true) {
+                    outcome = DuelAdminResult.REJECTED
                     sender.sendMessage(message(sender, "admin.arena-invalid", LocaleService.text("reason", configReloadFailureSummary(failure))))
                 }
             }) { count ->
@@ -297,12 +360,14 @@ internal class DuelAdminCommand(
         }
     }
 
-    private fun reload(sender: CommandSender, afterReload: (() -> Unit)? = null) {
+    private fun reload(sender: CommandSender) {
         val action = reloadAction
         if (action == null) {
             if (!requireIdle(sender)) return
             val legacy = runCatching { plugin.reloadConfig(); arenas.reload(plugin) }
             legacy.onSuccess {
+                requiresReload = false
+                outcome = DuelAdminResult.APPLIED
                 sender.sendMessage(
                     message(
                         sender,
@@ -321,12 +386,12 @@ internal class DuelAdminCommand(
                     ),
                 )
             }
-            if (legacy.isSuccess) afterReload?.invoke()
             return
         }
         observeMaintenance(action, { reportFailure(sender, it) }) {
+            requiresReload = false
+            outcome = DuelAdminResult.APPLIED
             reportReload(sender, it)
-            afterReload?.invoke()
         }
     }
 
@@ -356,19 +421,58 @@ internal class DuelAdminCommand(
             LocaleService.text("reason", configReloadFailureSummary(failure))))
     }
 
-    private fun saveConfiguration(sender: CommandSender, done: () -> Unit) {
+    /** Stage scalar paths without changing the live config or catalog while the worker is writing. */
+    private fun saveConfiguration(
+        sender: CommandSender,
+        changes: Map<String, Any>,
+        reload: Boolean = false,
+        rollback: Boolean = false,
+        done: () -> Unit,
+    ) {
+        if (requiresReload) return requireReload(sender)
+        val config = plugin.config
+        val snapshot = config.getValues(true).filterValues { it !is ConfigurationSection }
+            .mapValues { (_, value) -> if (value is List<*>) value.toList() else value } + changes
         observeMaintenance(
-            { saveAsync?.invoke() ?: run { plugin.saveConfig(); CompletableFuture.completedFuture(Unit) } },
-            { reportFailure(sender, it) },
-        ) { done() }
+            { saveAsync(snapshot) },
+            { failure ->
+                if (rollback) requireReload(sender) else {
+                    outcome = DuelAdminResult.SAVE_FAILED
+                    sender.sendMessage(message(sender, "dialog.admin.save-failed"))
+                }
+                DuelLog.warn("config-save-failed", "rollback={} error_type={}", rollback, failure.javaClass.simpleName)
+            },
+        ) { result ->
+            if (result == DuelConfigWrite.UNCONFIRMED || config !== plugin.config) {
+                return@observeMaintenance requireReload(sender)
+            }
+            if (result == DuelConfigWrite.RECHECKED) sender.sendMessage(message(sender, "dialog.admin.rechecked"))
+            // A live reload publishes the whole validated tree itself. Other edits only need
+            // their confirmed paths, preserving any unrelated in-memory values.
+            if (!reload || reloadAction == null) changes.forEach(config::set)
+            outcome = DuelAdminResult.APPLIED
+            done()
+        }
     }
 
-    private fun refreshCatalog(sender: CommandSender, enabled: Boolean,
-        onFailure: (Throwable) -> Unit = { reportFailure(sender, it) }, done: (Int) -> Unit) {
-        if (!enabled) { done(arenas.size()); return }
+    /** Never overwrite a file that may contain a newer candidate until it has been reloaded. */
+    private fun requireReload(sender: CommandSender) {
+        requiresReload = true
+        outcome = DuelAdminResult.RELOAD_REQUIRED
+        sender.sendMessage(message(sender, "dialog.admin.reload-required"))
+    }
+
+    private fun refreshCatalog(
+        sender: CommandSender,
+        onFailure: (Throwable) -> Unit = { reportFailure(sender, it); requireReload(sender) },
+        done: (Int) -> Unit,
+    ) {
         val action = reloadAction
         if (action == null) runCatching { arenas.reload(plugin) }.onSuccess(done).onFailure(onFailure)
-        else observeMaintenance(action, onFailure) { done(it.arenaCount) }
+        else observeMaintenance(action, onFailure) {
+            if (it.catalogsDeferred) sender.sendMessage(message(sender, "admin.reload-deferred"))
+            done(it.arenaCount)
+        }
     }
 
     private fun <T : Any> observeMaintenance(
@@ -381,6 +485,11 @@ internal class DuelAdminCommand(
         fun finish(value: T?, failure: Throwable?) {
             saving = false
             if (failure != null) onFailure(failure) else done(requireNotNull(value))
+            if (!saving) {
+                val settled = onMaintenanceFinished
+                onMaintenanceFinished = null
+                settled?.invoke(outcome)
+            }
         }
         val scope = maintenanceScope
         if (scope != null) future.whenCompleteSync(scope, action = ::finish)
@@ -620,15 +729,17 @@ internal class DuelAdminCommand(
         if (plugin.server.isPrimaryThread) block() else plugin.server.scheduler.runTask(plugin, Runnable(block))
     }
 
-    private fun disableWhileEditing(
-        path: String,
-        id: ArenaId,
-        sender: CommandSender,
-        done: () -> Unit,
-    ) {
-        plugin.config.set("$path.enabled", false)
-        arenas.disable(id)
-        saveConfiguration(sender, done)
+    private fun saveDisabled(sender: CommandSender, id: ArenaId, changes: Map<String, Any>, done: (Int) -> Unit) {
+        saveConfiguration(sender, changes + ("arenas.${id.value}.enabled" to false)) {
+            // A lease may have started while storage was pending. In that case the reloader
+            // safely defers catalog replacement until the arena is idle.
+            val count = try {
+                arenas.disable(id)
+            } catch (_: IllegalStateException) {
+                return@saveConfiguration refreshCatalog(sender, done = done)
+            }
+            done(count)
+        }
     }
 
     private fun requireIdle(sender: CommandSender): Boolean {
@@ -637,30 +748,26 @@ internal class DuelAdminCommand(
         return false
     }
 
-    private fun normalizeBounds(path: String) {
-        val minimum = plugin.config.getConfigurationSection("$path.bounds.min") ?: return
-        val maximum = plugin.config.getConfigurationSection("$path.bounds.max") ?: return
+    private fun normalizedBounds(path: String): Map<String, Any> = buildMap {
+        val minimum = plugin.config.getConfigurationSection("$path.bounds.min") ?: return@buildMap
+        val maximum = plugin.config.getConfigurationSection("$path.bounds.max") ?: return@buildMap
         for (axis in listOf("x", "y", "z")) {
             if (!minimum.contains(axis) || !maximum.contains(axis)) continue
             val first = minimum.getDouble(axis)
             val second = maximum.getDouble(axis)
-            plugin.config.set("$path.bounds.min.$axis", minOf(first, second))
-            plugin.config.set("$path.bounds.max.$axis", maxOf(first, second))
+            put("$path.bounds.min.$axis", minOf(first, second))
+            put("$path.bounds.max.$axis", maxOf(first, second))
         }
     }
 
-    private fun writeLocation(
-        path: String,
-        location: Location,
-    ) {
-        val world = requireNotNull(location.world)
-        plugin.config.set("$path.world", world.name)
-        plugin.config.set("$path.x", location.x)
-        plugin.config.set("$path.y", location.y)
-        plugin.config.set("$path.z", location.z)
-        plugin.config.set("$path.yaw", location.yaw)
-        plugin.config.set("$path.pitch", location.pitch)
-    }
+    private fun locationFields(path: String, location: Location): Map<String, Any> = mapOf(
+        "$path.world" to requireNotNull(location.world).name,
+        "$path.x" to location.x,
+        "$path.y" to location.y,
+        "$path.z" to location.z,
+        "$path.yaw" to location.yaw,
+        "$path.pitch" to location.pitch,
+    )
 
     private fun existingId(
         sender: CommandSender,

@@ -5,16 +5,7 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import io.papermc.paper.chat.ChatRenderer
-import io.papermc.paper.event.player.AsyncChatEvent
-import net.kyori.adventure.audience.Audience
-import net.kyori.adventure.chat.SignedMessage
-import net.kyori.adventure.text.Component
-import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.configuration.file.YamlConfiguration
-import org.bukkit.event.HandlerList
-import org.bukkit.event.inventory.ClickType
-import org.mockbukkit.mockbukkit.entity.PlayerMock
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import ru.ruscrafting.duels.domain.DuelMode
@@ -28,12 +19,8 @@ import ru.ruscrafting.duels.domain.PlayerId
 import ru.ruscrafting.duels.domain.ServerId
 import ru.ruscrafting.duels.domain.StatisticsRepository
 import java.io.File
-import java.time.Clock
 import java.time.Instant
-import java.time.ZoneId
-import java.time.ZoneOffset
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
 
 @Suppress("DEPRECATION")
 class ArcDuelsGuiLiveConfigMockBukkitTest : StringSpec({
@@ -148,53 +135,20 @@ class ArcDuelsGuiLiveConfigMockBukkitTest : StringSpec({
         }
     }
 
-    "arena name prompts enforce their captured wall clock deadline across reload" {
+    "dismissed arena form ignores a late submission after reload and a fresh command" {
         withGuiPlugin { paper, plugin ->
-            editGuiConfig(plugin) { set("gui.arena-name-input-timeout-seconds", 5L) }
+            val fixture = guiFixture(plugin, mockk(relaxed = true))
+            val dialogs = DuelDialogFixture(fixture.gui)
+            val player = paper.server.addPlayer("FormAdmin").apply { isOp = true }
+            fixture.gui.openAdmin(player)
+            dialogs.click(player, "create")
+            val old = dialogs.key("submit")
             plugin.reloadConfiguration().getOrThrow()
-
-            val clock = MutableGuiClock(Instant.parse("2026-08-31T12:00:00Z"))
-            val fixture = guiFixture(plugin, mockk(relaxed = true), clock)
-            HandlerList.unregisterAll(plugin)
-            plugin.server.pluginManager.registerEvents(fixture.gui, plugin)
-
-            val expired = paper.server.addPlayer("ExpiredArenaAdm").apply {
-                isOp = true
-                setLocale(java.util.Locale.ENGLISH)
-            }
-            fixture.gui.openAdmin(expired)
-            expired.simulateInventoryClick(expired.openInventory, ClickType.LEFT, 29)
-            requireNotNull(expired.nextComponentMessage())
-
-            editGuiConfig(plugin) { set("gui.arena-name-input-timeout-seconds", 10L) }
-            plugin.reloadConfiguration().getOrThrow()
-            clock.advanceSeconds(6)
-
-            val expiredEvent = arenaNameEvent(expired, "expired_arena")
-            paper.server.scheduler.executeAsyncEvent(expiredEvent).get(5, TimeUnit.SECONDS)
-            paper.performTicks(2)
-
-            expiredEvent.isCancelled shouldBe true
-            expired.nextPlainMessage().contains("Время") shouldBe true
-            verify(exactly = 0) { fixture.admin.execute(expired, any()) }
-
-            val current = paper.server.addPlayer("CurrentArenaAdm").apply {
-                isOp = true
-                setLocale(java.util.Locale.ENGLISH)
-            }
-            fixture.gui.openAdmin(current)
-            current.simulateInventoryClick(current.openInventory, ClickType.LEFT, 29)
-            requireNotNull(current.nextComponentMessage())
-            clock.advanceSeconds(6)
-
-            val currentEvent = arenaNameEvent(current, "current_arena")
-            paper.server.scheduler.executeAsyncEvent(currentEvent).get(5, TimeUnit.SECONDS)
-            paper.performTicks(2)
-
-            currentEvent.isCancelled shouldBe true
-            verify(exactly = 1) {
-                fixture.admin.execute(current, listOf("arena", "create", "current_arena"))
-            }
+            fixture.gui.openMain(player)
+            dialogs.dispatch(player, old, mapOf("arena" to "abandoned"))
+            dialogs.screen.id shouldBe "duels.main"
+            verify(exactly = 0) { fixture.admin.execute(player, any(), any()) }
+            fixture.gui.close()
         }
     }
 })
@@ -207,7 +161,6 @@ private data class GuiFixture(
 private fun guiFixture(
     plugin: ArcDuelsPlugin,
     statistics: StatisticsRepository,
-    clock: Clock = Clock.systemUTC(),
 ): GuiFixture {
     val admin = mockk<DuelAdminCommand>(relaxed = true)
     val gui =
@@ -220,31 +173,11 @@ private fun guiFixture(
             locales = LocaleService.load(plugin),
             admin = admin,
             targets = DuelTargetDirectory(plugin, ServerId("duels-1"), null),
-            challengeAction = { _, _, _, _ -> },
+            challengeAction = { _, _, _, _ -> null },
             runtimeSettings = plugin::currentRuntimeSettings,
-            clock = clock,
         )
     return GuiFixture(gui, admin)
 }
-
-private fun arenaNameEvent(
-    player: PlayerMock,
-    value: String,
-): AsyncChatEvent {
-    val message = Component.text(value)
-    return AsyncChatEvent(
-        true,
-        player,
-        mutableSetOf<Audience>(player),
-        ChatRenderer.defaultRenderer(),
-        message,
-        message,
-        SignedMessage.system(value, message),
-    )
-}
-
-private fun PlayerMock.nextPlainMessage(): String =
-    PlainTextComponentSerializer.plainText().serialize(requireNotNull(nextComponentMessage()))
 
 private fun editGuiConfig(
     plugin: ArcDuelsPlugin,
@@ -261,20 +194,5 @@ private fun withGuiPlugin(block: (MockBukkitTestRuntime, ArcDuelsPlugin) -> Unit
         failOnUnsupportedMockBukkitOperation {
             block(paper, paper.loadReadyDuelsPlugin())
         }
-    }
-}
-
-private class MutableGuiClock(
-    private var current: Instant,
-    private val zone: ZoneId = ZoneOffset.UTC,
-) : Clock() {
-    override fun getZone(): ZoneId = zone
-
-    override fun withZone(zone: ZoneId): Clock = MutableGuiClock(current, zone)
-
-    override fun instant(): Instant = current
-
-    fun advanceSeconds(seconds: Long) {
-        current = current.plusSeconds(seconds)
     }
 }

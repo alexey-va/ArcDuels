@@ -2,8 +2,8 @@
 
 ## Coin stakes
 
-In a 1v1 challenge, the stake control on the rules screen accepts an amount
-from 0.01 to 1,000,000 coins per participant; zero keeps the duel free. Both
+In a 1v1 challenge, the native stake field on the rules screen accepts an amount
+from 0.01 to 1,000,000 coins per participant. Zero keeps the duel free. Both
 the sender's confirmation and the recipient's offer show the stake and the
 full-series pot. Presets and rematches preserve the accepted amount.
 
@@ -163,8 +163,8 @@ stabilization for newly created sessions, rematch and transfer windows,
 boundary warnings, player-data settle delay, post-match policy and automatic-return retry window,
 series round intermission, shutdown drain
 timeout, celebration duration/fireworks, win broadcasts, group-invitation
-timeout, group finish delay and new-draft layout/kit-policy defaults, GUI query limits and arena-name prompt timeout,
-locale files, server display names, and GUI item roles. Existing challenges,
+timeout, group finish delay and new-draft layout/kit-policy defaults, query limits,
+locale files and server display names. Existing challenges,
 group invitations, and active sessions keep the
 deadlines and match policy captured when they started.
 
@@ -204,7 +204,6 @@ series:
   round-intermission-ticks: 30           # 0..200; captured per BO series
 
 gui:
-  arena-name-input-timeout-seconds: 60 # 5..300; captured per prompt
   leaderboard-limit: 100               # 1..100; next render
   history-limit: 100                   # 1..100; next render
 ```
@@ -307,16 +306,15 @@ stays open. A later reservation race is reported separately as “all suitable
 arenas are occupied.” Group and 1v1 paths share the same exclusive arena lease,
 so the two runtimes cannot overlap.
 
-The group GUI can invite players from the authenticated network directory, not
-only the current Paper node. Invite responses are sent through Redis, accepted
+The group dialog can invite players across the authenticated network directory. Invite responses are sent through Redis, accepted
 participants are transferred to the host node, and the match starts only after
 the complete signed lobby contract is ready there. A publish or transfer
 failure cancels fail-closed instead of advancing a participant locally. Without
-Redis, the same GUI remains available for local players only. It covers
+Redis, the same dialog remains available for local players only. It covers
 free-for-all/two-team/three-team format, automatic balanced teams,
 shared/per-player kit policy, per-player kit confirmation, and readiness. Group
-matches are unranked BO1 elimination; existing cross-server 1v1 routing remains
-independent.
+matches are unranked BO1. Open Player replies to refresh the roster. A reply
+does not replace another player's live Cancel or Leave button.
 
 Network group deadlines are bounded to the configured ten-minute maximum plus
 a five-second clock-skew allowance. Oversized remote OFFER/PREPARE messages are
@@ -481,9 +479,10 @@ starts with natural regeneration disabled; every setting remains visible before
 the challenge is sent.
 
 `/duel` opens the main hub. The opponent picker includes players from every
-ProxyARC backend and shows their current server. Challenge setup is deliberately hierarchical:
-opponent → objective → loadout → rules → arena → confirmation. The arena step
-supports automatic routing or one exact arena on one exact backend. Rules include
+ProxyARC backend and shows their current server. Choose an opponent,
+objective and loadout, then send the challenge from the rules screen. Arena
+selection is optional and supports automatic routing or one exact arena on
+one backend. Rules include
 BO1/BO3/BO5, ranked kit matches, sudden-death time, projectiles, consumables,
 ender pearls, natural regeneration, and KOTH capture time. The recipient sees
 the selected rules before accepting. Boxing ends at a configurable total-hit
@@ -497,12 +496,13 @@ losses, win rate, and streak; clicking runs `/duel <player>` and opens that
 player's challenge setup. Untrusted names are inserted as plain text, never as
 MiniMessage markup or command syntax.
 
-The main menu, opponent and objective choices, guide, statistics and results
-use native dialogs. The main guide includes current arena and queue counts.
-The shared footer follows actual visits, including the Activities menu. A direct
-command has a Close footer. Kit contents, match drafts, group lobbies and the
-arena editor use inventories. The legacy layout IDs remain valid on upgrade.
-Native captions and guides use the `dialog` section in each locale bundle.
+Player and admin screens use native Paper dialogs. The main panel shows arena
+and queue counts. The footer follows actual visits, including the Activities
+menu. A direct command starts with Close. Back or Escape returns to the previous
+visit. Equipment previews list the actual kit stacks, quantities and enchantments.
+Stake and arena-name fields retain rejected input for correction. Closing a form
+does not consume the next chat message. A rejected challenge keeps the draft open.
+Use the `dialog` section in each locale bundle for captions, tooltips and forms.
 
 Open My stats → Match history or run `/duel history`. The history records the complete accepted
 rules, exact server and arena, score, completion reason, ratings, and last-known
@@ -514,21 +514,16 @@ the same action. A removed arena never silently falls back to another one.
 The final rules screen has an optional saved-setups entry. Each player owns five
 MySQL-backed slots. An empty slot saves the current draft; existing slots can be
 applied, overwritten, or deleted. A missing kit blocks application. A missing
-exact arena requires an explicit right click to switch that setup to automatic
-arena selection. The ordinary opponent → objective → loadout → rules → confirm
-path receives no extra page or required click.
+exact arena requires explicit confirmation to switch that setup to automatic
+selection. Writes compare the stored slot with the displayed version in one
+operation. If the slot changed, review the refreshed list before trying again.
 
-## GUI item roles
+## Menu configuration
 
-Bundled GUI items are ordinary vanilla materials. Deployments can override
-`gui.items.<role>` with a matching `material` and `custom-model-data` pair. The
-plugin applies model data with Paper's modern data-component API and never
-hard-codes resource-pack numbers. Standard roles include `background`, `back`,
-`previous`, `next`, `info`, `refresh`, and `confirm`.
-
-`gui.leaderboard-limit` and `gui.history-limit` cap the records fetched for a
-new menu render. `gui.arena-name-input-timeout-seconds` controls newly opened
-administrator chat prompts; a prompt already open keeps its original deadline.
+`gui.leaderboard-limit` and `gui.history-limit` cap the records fetched for a new
+render. Version 0.13 ignores `gui-layouts.yml`, `gui.items` and
+`gui.arena-name-input-timeout-seconds`. Existing copies can stay in place during
+an upgrade. They no longer control menu appearance or block a reload.
 
 ## Commands
 

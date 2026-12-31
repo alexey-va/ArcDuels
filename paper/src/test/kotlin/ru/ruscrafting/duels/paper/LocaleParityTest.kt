@@ -62,24 +62,12 @@ class LocaleParityTest : StringSpec({
         }
     }
 
-    "GUI click hints use the canonical button footer" {
-        val physicalInput = Regex("(?:Shift \\+ )?(?:ЛКМ|ПКМ|Left click|Right click|left click|right click)")
-        val allowedPrefixes =
-            listOf(
-                "<#8c8c8c>[<#2bba43>▶</#2bba43>]</#8c8c8c> <#2bba43>",
-                "<#8c8c8c>[<#c42323>▶</#c42323>]</#8c8c8c> <#c42323>",
-            )
+    "native dialogs never instruct players to use inventory or chat controls" {
         for (language in listOf("ru", "en")) {
             val bundle = loadBundle(language)
-            for (key in bundle.getKeys(true)) {
-                val values = bundle.getList(key) ?: continue
-                values.filterIsInstance<String>().forEach { value ->
-                    if (!physicalInput.containsMatchIn(value.replace(Regex("<[^>]+>"), ""))) return@forEach
-                    withClue("$language:$key") {
-                        allowedPrefixes.any(value::startsWith) shouldBe true
-                        ("<#e6fff3> — " in value) shouldBe true
-                    }
-                }
+            val old = Regex("ЛКМ|ПКМ|left click|right click|/duel cancel", RegexOption.IGNORE_CASE)
+            leaves(bundle).filterKeys { it.startsWith("dialog.") }.forEach { (key, values) ->
+                withClue("$language:$key") { values.any(old::containsMatchIn) shouldBe false }
             }
         }
     }
@@ -100,16 +88,13 @@ class LocaleParityTest : StringSpec({
         }
     }
 
-    "main menu description zones use one body style" {
+    "main menu tooltip prose is present and readable in each locale" {
         for (language in listOf("ru", "en")) {
             val bundle = loadBundle(language)
-            for (key in MAIN_MENU_DESCRIPTION_KEYS) {
-                bundle.getStringList(key).takeWhile(String::isNotEmpty).forEach { value ->
-                    withClue("$language:$key") {
-                        value.startsWith("<#e6fff3>") shouldBe true
-                        value.endsWith("</#e6fff3>") shouldBe true
-                    }
-                }
+            for (id in listOf("challenge", "multiplayer", "modes", "kits", "stats", "leaderboard", "recovery", "admin")) {
+                val value = requireNotNull(bundle.getString("dialog.tips.$id"))
+                value.startsWith("<#e8dfd2>") shouldBe true
+                value.endsWith("</#e8dfd2>") shouldBe true
             }
         }
     }
@@ -146,20 +131,6 @@ private val OPTIONAL_FEEDBACK_KEYS =
         "controller.network-return",
         "session.restored",
         "session.remote-recovery",
-    )
-
-private val MAIN_MENU_DESCRIPTION_KEYS =
-    setOf(
-        "menu.main.challenge-lore",
-        "menu.main.leaderboard-lore",
-        "menu.main.modes-lore",
-        "menu.main.multiplayer-lore",
-        "menu.main.kits-lore",
-        "menu.main.stats-lore",
-        "menu.main.history-lore",
-        "menu.main.help-lore",
-        "menu.main.recovery-lore",
-        "menu.main.admin-lore",
     )
 
 private fun loadBundle(language: String): YamlConfiguration {

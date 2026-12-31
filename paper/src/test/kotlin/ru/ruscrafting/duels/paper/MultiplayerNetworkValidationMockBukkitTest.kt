@@ -5,7 +5,6 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
-import org.bukkit.Material
 import org.mockbukkit.mockbukkit.entity.PlayerMock
 import ru.arc.paper.network.BackendTransferResult
 import ru.arc.paper.testing.MockBukkitTestRuntime
@@ -98,9 +97,7 @@ class MultiplayerNetworkValidationMockBukkitTest : StringSpec({
                 try {
                     val host = harness.players.first()
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.invitePair(host)
 
                     val members = harness.players.drop(1)
                     val lobbyIds = members.map { member ->
@@ -109,7 +106,7 @@ class MultiplayerNetworkValidationMockBukkitTest : StringSpec({
                             invitation.runCommands().first { it.startsWith("/duel group open ") }.substringAfterLast(' '),
                         )
                         gui.openInvitation(member, lobbyId)
-                        member.click(34)
+                        harness.click(member, "accept")
                         lobbyId
                     }
                     lobbyIds.distinct().size shouldBe 1
@@ -147,7 +144,7 @@ class MultiplayerNetworkValidationMockBukkitTest : StringSpec({
 
                     deliver(scenario, mismatched)
 
-                    harness.players.first().openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                    harness.has(harness.players.first(), "cancel") shouldBe true
                     harness.manager.activeCount() shouldBe 0
                 }
             }
@@ -192,7 +189,7 @@ class MultiplayerNetworkValidationMockBukkitTest : StringSpec({
 
                     deliver(scenario, invalid)
 
-                    harness.players.first().openInventory.topInventory shouldBe null
+                    harness.dialogs.current(harness.players.first()) shouldBe null
                     harness.manager.activeCount() shouldBe 0
                 }
             }
@@ -219,7 +216,7 @@ class MultiplayerNetworkValidationMockBukkitTest : StringSpec({
 
                     deliver(scenario, forgedCancellation)
 
-                    harness.players.first().openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                    harness.has(harness.players.first(), "cancel") shouldBe true
                     val accepted =
                         scenario.offer.copy(
                             messageId = "${scenario.offer.lobbyId}:response:${scenario.remoteId}:accepted-after-forgery",
@@ -310,7 +307,7 @@ class MultiplayerNetworkValidationMockBukkitTest : StringSpec({
                     scenario.bus.publish(prepare)
                     paper.performTicks(2)
 
-                    harness.players.first().openInventory.topInventory shouldBe null
+                    harness.dialogs.current(harness.players.first()) shouldBe null
                     harness.manager.activeCount() shouldBe 0
                     withClue("messages=${scenario.sent.map { it.type to it.messageId }}") {
                         scenario.sent.count { it.type == GroupLobbyMessageType.RESPONSE } shouldBe responsesBefore
@@ -367,14 +364,12 @@ private fun networkLobby(harness: MultiplayerHarness, clock: Clock = Clock.syste
     val host = harness.players.first()
     host.setLocale(java.util.Locale.ENGLISH)
     gui.open(host)
-    host.click(10)
-    host.click(11)
-    host.click(34)
+    harness.invitePair(host)
     val local = harness.players[1]
     val invitation = requireNotNull(local.nextComponentMessage())
     val lobbyId = UUID.fromString(invitation.runCommands().first { it.startsWith("/duel group open ") }.substringAfterLast(' '))
     gui.openInvitation(local, lobbyId)
-    local.click(34)
+    harness.click(local, "accept")
     val offer = sent.single { it.type == GroupLobbyMessageType.OFFER && it.targetId?.value == remoteId }
     return NetworkScenario(harness, redis, sent, offer, remoteId, bus, gui, observation, networkPlayers)
 }

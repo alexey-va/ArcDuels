@@ -10,8 +10,6 @@ import net.kyori.adventure.text.ComponentIteratorType
 import net.kyori.adventure.text.TextComponent
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
-import org.bukkit.Material
-import org.bukkit.event.inventory.ClickType
 import ru.arc.paper.menu.PaperDialogActionId
 import ru.arc.paper.menu.PaperDialogButton
 import ru.arc.paper.menu.PaperDialogRuntime
@@ -37,7 +35,7 @@ class DuelDialogNavigationTest : StringSpec({
                 activities.openRoot(player, PaperDialogScreen(Component.text("Активности"), buttons = listOf(entry), id = "help.activities"))
                 visits.click(player, "duels")
                 dialogs.screen.id shouldBe "duels.main"
-                dialogs.screen.exitButton!!.label.caption() shouldBe "Назад"
+                dialogs.screen.exitButton!!.label.caption() shouldBe "‹ Назад"
                 dialogs.screen.exitButton!!.closeDialogBeforeAction shouldBe false
                 screens["duels"] = dialogs.screen
                 dialogs.registered("fill_end") shouldBe false
@@ -90,8 +88,15 @@ class DuelDialogNavigationTest : StringSpec({
                     dialogs.screen.id shouldBe "duels.main"
                 }
                 dialogs.click(player, "kits")
-                player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BOW
-                player.simulateInventoryClick(player.openInventory, ClickType.LEFT, 36)
+                dialogs.screen.id shouldBe "duels.kits"
+                screens["kits"] = dialogs.screen
+                dialogs.click(player, "next")
+                screens["last_kits"] = dialogs.screen
+                dialogs.click(player, "kit_0")
+                screens["kit"] = dialogs.screen
+                dialogs.click(player, "exit")
+                dialogs.screen.title shouldBe screens.getValue("last_kits").title
+                dialogs.click(player, "exit")
                 dialogs.screen.id shouldBe "duels.main"
                 dialogs.click(player, "exit")
                 visits.shows shouldBe 2
@@ -120,7 +125,7 @@ class DuelDialogNavigationTest : StringSpec({
                 screens["duels_en"] = dialogs.screen
                 dialogs.click(player, "help")
                 screens["help_en"] = dialogs.screen
-                dialogs.screen.exitButton!!.label.caption() shouldBe "Back"
+                dialogs.screen.exitButton!!.label.caption() shouldBe "‹ Back"
                 for (id in listOf("help", "help_en")) {
                     val lines = screens.getValue(id).body.single().text.caption().lines()
                     lines.single { "/duel leave" in it }.trimStart().startsWith("/duel leave") shouldBe true
@@ -159,6 +164,7 @@ internal fun exportScreens(screens: Map<String, PaperDialogScreen>, folder: Stri
         val states = screens.mapValues { (_, screen) -> mapOf(
             "title" to encode(screen.title), "columns" to screen.columns,
             "body" to screen.body.map { mapOf("text" to encode(it.text), "width" to it.width) },
+            "inputs" to screen.inputs.map { mapOf("label" to encode(it.label), "initial" to it.initial, "width" to it.width) },
             "buttons" to screen.buttons.map(::button), "exit" to screen.exitButton?.let(::button),
         ) }
         Files.writeString(directory.resolve(file), GsonBuilder().disableHtmlEscaping().create().toJson(states))

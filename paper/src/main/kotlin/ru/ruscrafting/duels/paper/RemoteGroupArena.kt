@@ -71,11 +71,17 @@ internal class RemoteGroupArena(
             tasks.runLater(1L) { tick(preparation) }
             return
         }
+        fun authorized() = online.all { it.isOnline && it.hasPermission(USE_PERMISSION) }
+        if (!authorized()) {
+            cancel(preparation)
+            report(message, GroupLobbyMessageType.START_FAILED)
+            return
+        }
         preparation.starting = true
         val origins = message.participants.associate { it.playerId to it.originServer }
         runCatching {
             sessions.startNetwork(MatchId(message.lobbyId), roster(message), online.associateBy { PlayerId(it.uniqueId) }, origins) {
-                pending[message.lobbyId] === preparation && clock.millis() < message.expiresAtEpochMillis
+                pending[message.lobbyId] === preparation && clock.millis() < message.expiresAtEpochMillis && authorized()
             }
         }.getOrElse { failure -> java.util.concurrent.CompletableFuture.failedFuture(failure) }
             .whenCompleteSync(tasks) { _, failure ->

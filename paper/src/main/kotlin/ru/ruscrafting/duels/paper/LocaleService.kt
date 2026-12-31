@@ -317,6 +317,10 @@ class LocaleService private constructor(
             }
             if (validateAdditionalValues) {
                 (effective.getKeys(true) - bundledPaths).sorted().forEach { path ->
+                    // Older installations retain slot lore and timed chat prompts on disk.
+                    // Their placeholders are no longer part of the native dialog contract.
+                    if (path.startsWith("menu.") || path.startsWith("multiplayer.menu.") ||
+                        path.startsWith("wager.input-")) return@forEach
                     validateAdditionalLocaleValue(
                         language,
                         path,

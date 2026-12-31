@@ -2,7 +2,6 @@ package ru.ruscrafting.duels.paper
 
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import org.bukkit.Material
 import org.mockbukkit.mockbukkit.entity.PlayerMock
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
@@ -20,18 +19,16 @@ class MultiplayerLobbyRaceMockBukkitTest : StringSpec({
                     val bravo = harness.players[2]
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.invitePair(host)
                     val lobbyId = alpha.takeInvitationLobbyId()
                     bravo.takeInvitationLobbyId() shouldBe lobbyId
 
                     host.disconnect() shouldBe true
                     listOf(alpha, bravo).forEach { invitee ->
                         gui.openInvitation(invitee, lobbyId)
-                        invitee.openInventory.topInventory shouldBe null
+                        harness.dialogs.current(invitee) shouldBe null
                         gui.open(invitee)
-                        invitee.openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+                        harness.has(invitee, "players") shouldBe true
                     }
                     gui.close()
                 }
@@ -50,21 +47,19 @@ class MultiplayerLobbyRaceMockBukkitTest : StringSpec({
                     val charlie = harness.players[3]
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
+                    harness.click(host, "players", "player_0", "player_1", "exit")
                     alpha.disconnect() shouldBe true
-                    host.click(34)
-
-                    requireNotNull(
-                        host.openInventory.topInventory.contents.single { it.plainName() == "Bravo" },
-                    ).type shouldBe Material.PLAYER_HEAD
-                    val charlieSlot = host.openInventory.topInventory.contents.indexOfFirst { it.plainName() == "Charlie" }
-                    host.click(charlieSlot)
-                    host.click(34)
+                    harness.click(host, "invite")
+                    harness.body(host).contains("roster changed") shouldBe true
+                    harness.has(host, "invite") shouldBe false
+                    harness.click(host, "players")
+                    harness.dialogs.label("player_0") shouldBe "✔ Bravo"
+                    harness.dialogs.label("player_1") shouldBe "Charlie"
+                    harness.click(host, "player_1", "exit", "invite")
 
                     val lobbyId = bravo.takeInvitationLobbyId()
                     charlie.takeInvitationLobbyId() shouldBe lobbyId
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                    harness.has(host, "cancel") shouldBe true
                     gui.close()
                 }
             }

@@ -118,11 +118,12 @@ class MySqlStatisticsRepositoryIntegrationTest : StringSpec() {
                         modifiers = CombatModifiers(false, false, false, false, comboHitsToWin = 15),
                     ),
                     ArenaSelection(ServerId("spawn"), ArenaId("kit-test")),
-                    Instant.parse("2026-08-13T10:00:00.123456Z"),
+                    Instant.parse("2026-08-13T10:00:00.123999Z"),
                 )
 
-            repository.savePreset(first).get()
-            repository.savePreset(first).get()
+            repository.compareAndSet(player, 2, null, first).get() shouldBe true
+            repository.compareAndSet(player, 2, null, first).get() shouldBe false
+            repository.compareAndSet(player, 2, first, first).get() shouldBe true
             repository.presets(player).get().single() shouldBe
                 first.copy(updatedAt = Instant.parse("2026-08-13T10:00:00.123Z"))
 
@@ -132,11 +133,40 @@ class MySqlStatisticsRepositoryIntegrationTest : StringSpec() {
                     arenaSelection = null,
                     updatedAt = Instant.parse("2026-08-13T10:01:00Z"),
                 )
-            repository.savePreset(updated).get()
+            repository.compareAndSet(player, 2, first, updated).get() shouldBe true
+            repository.compareAndSet(player, 2, updated.copy(updatedAt = first.updatedAt), null).get() shouldBe false
             repository.presets(player).get() shouldContainExactly listOf(updated)
-            repository.deletePreset(player, 2).get() shouldBe true
-            repository.deletePreset(player, 2).get() shouldBe false
+            repository.compareAndSet(player, 2, updated, null).get() shouldBe true
+            repository.compareAndSet(player, 2, updated, null).get() shouldBe false
+            repository.compareAndSet(player, 2, updated, first).get() shouldBe false
             repository.presets(player).get() shouldContainExactly emptyList()
+        }
+
+        "two servers cannot claim the same empty slot or both change a shared snapshot" {
+            val player = PlayerId(UUID.randomUUID())
+            val first = DuelPreset(player, 1, DuelRules(DuelMode.OWN_INVENTORY), null, Instant.parse("2026-08-13T10:00:00.123Z"))
+            val second = first.copy(rules = first.rules.copy(bestOf = 3))
+            openRepository("arcduels-it-preset-peer").use { peer ->
+                val createFirst = repository.compareAndSet(player, 1, null, first)
+                val createSecond = peer.compareAndSet(player, 1, null, second)
+                createFirst.get() shouldBe !createSecond.get()
+                val saved = if (createFirst.get()) first else second
+                peer.presets(player).get() shouldContainExactly listOf(saved)
+
+                // Change only the arena, retaining the millisecond timestamp seen by both servers.
+                val newer = saved.copy(arenaSelection = ArenaSelection(ServerId("spawn"), ArenaId("kit-test")))
+                peer.compareAndSet(player, 1, saved, newer).get() shouldBe true
+                repository.compareAndSet(player, 1, saved, null).get() shouldBe false
+                repository.compareAndSet(player, 1, saved, second).get() shouldBe false
+                repository.presets(player).get() shouldContainExactly listOf(newer)
+
+                val delete = repository.compareAndSet(player, 1, newer, null)
+                val replace = peer.compareAndSet(player, 1, newer, first)
+                delete.get() shouldBe !replace.get()
+                val remaining = if (delete.get()) emptyList() else listOf(first)
+                repository.presets(player).get() shouldContainExactly remaining
+                peer.presets(player).get() shouldContainExactly remaining
+            }
         }
 
         "multiplayer result and every participant commit atomically and idempotently" {

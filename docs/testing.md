@@ -27,7 +27,7 @@ The suite covers:
 - queued player ownership, FIFO arena handoff, cancellation, and overlapping persistence completion;
 - local statistics idempotency under concurrent duplicate writes;
 - complete in-memory and MySQL match-history round trips, perspective scoring,
-  head-to-head aggregation, exact-arena rematches, and five-slot preset CRUD;
+  head-to-head aggregation, exact-arena rematches, and conditional five-slot preset writes and stale-delete rejection;
 - long result sequences, rating bounds, streaks, revisions, and leaderboards;
 - Redis event and challenge codec validation, authenticated origins, listener
   isolation, publish-before-local fail-closed behavior, dedupe, source collisions,
@@ -39,13 +39,13 @@ The suite covers:
 - Paper bootstrap metadata, admin arena editing, command parsing, safe command policy, versioned snapshots,
   finite snapshot encoding, queued network-reservation cleanup,
   arena and kit validation, exact runtime-stack kit manifests, multiplayer spawn
-  assignment and 1v1/group lease exclusion, full multiplayer GUI setup across
+  assignment and 1v1/group lease exclusion, native group setup across
   pagination, three-team/per-player-kit readiness and start, invite timeout and
   cancellation cleanup, team-aware damage and lethal completion, countdown
   tick boundaries, arena movement, inventory, teleport, and command isolation,
   explicit sync-provider detection, origin-before-transfer
   single-row escrow, HuskSync readiness, recovery-delay gating, compare-before-apply claims, pagination matrices,
-  modern GUI CustomModelData components, accepted melee-hit scoring, teleport authorization,
+  dialog forms, navigation history, late clicks, revoked access, accepted melee-hit scoring, teleport authorization,
   server-authoritative countdown anchoring and pre-countdown teleport stabilization,
   WorldGuard participant-only PvP, precursor-interaction and tracked fluid/fire/reaction overrides,
   stale asynchronous-menu suppression, immutable return routing, command
@@ -60,11 +60,11 @@ The suite covers:
 - atomic live-configuration generations, immutable multi-file/ABA source
   capture, strict nested section/list and MiniMessage locale validation,
   last-known-good rollback, restart-only reporting without secret disclosure,
-  immediate locale/GUI refresh, listener-cardinality stability, deferred
+  immediate locale refresh, listener-cardinality stability, deferred
   arena/kit publication with immediate network re-advertisement, configurable group invitation and finish timing,
   catalog-coherent group draft defaults, automatic-return and BO-series policy snapshots,
   bounded network deadlines, cancel/expiry during durable group preparation,
-  and per-session policy snapshots across a runtime reload.
+  rapid rejoin during recovery and per-session policy snapshots across a runtime reload.
 
 The separate `scripts/player-bot` suite recognizes the BO1 opponent/time boss
 bar, BO3/BO5 score boss bar, and hit-race target boss bar. Production QA must

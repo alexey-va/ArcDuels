@@ -3,7 +3,6 @@ package ru.ruscrafting.duels.paper
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.plugin.java.JavaPlugin
 import ru.arc.config.ConfigFileSnapshot
-import ru.arc.paper.menu.PaperMenuConfiguration
 import ru.ruscrafting.duels.domain.ChallengeRegistry
 import java.io.File
 import java.io.InputStreamReader
@@ -49,12 +48,10 @@ internal class ArcDuelsConfigReloader(
     private val kits: KitRegistry,
     private val locales: LocaleService,
     private val serverNames: ServerDisplayNames,
-    private val guiItems: GuiItemCatalog,
     private val challenges: ChallengeRegistry,
     private val afterSourceCapture: () -> Unit = {},
     private val beforeCommit: () -> Unit = {},
     private val afterCatalogReplacement: () -> Unit = {},
-    private val commitMenus: (PaperMenuConfiguration) -> Unit = {},
     private val publishConfiguration: (YamlConfiguration) -> Unit = { publishValidatedConfiguration(plugin.config, it) },
     private val activity: () -> ArcDuelsReloadActivity,
 ) {
@@ -107,8 +104,6 @@ internal class ArcDuelsConfigReloader(
                             },
                         ),
                     serverNames = ServerDisplayNames.load(configuration, plugin.logger::warning),
-                    guiItems = GuiItemCatalog.load(configuration),
-                    menus = ArcDuelsMenuLayouts.parse(sources.config(guiLayoutsFile().toPath())).current(),
                     sourceRevision = sources.revision,
                 )
             // Prove the exact candidate can be copied into Bukkit's live configuration type
@@ -151,7 +146,7 @@ internal class ArcDuelsConfigReloader(
                 sources.requiredYaml(loadoutsFile(), "ArcDuels loadouts.yml"), bundledLoadouts,
                 LocaleService.loadCandidate(plugin, configuration, localeFiles().mapValues { (language, file) ->
                     sources.requiredYaml(file, "ArcDuels locale $language")
-                }), ArcDuelsMenuLayouts.parse(sources.config(guiLayoutsFile().toPath())).current(),
+                }),
                 ServerDisplayNames.load(configuration, plugin.logger::warning),
                 if (configuration.strictBoolean("redis.enabled", false) && configuration.strictBoolean("redis.import-arc-credentials", false))
                     sources.firstOptionalYaml(arcRedisSourceFiles(), "ARC Redis configuration") else null)
@@ -165,11 +160,10 @@ internal class ArcDuelsConfigReloader(
             publishValidatedConfiguration(YamlConfiguration(), pure.configuration)
             pure to settings
         } }.thenCompose { (pure, settings) -> tasks.callSync(token) {
-            val guiItems = GuiItemCatalog.load(pure.configuration)
             val arenas = PaperArenaCatalog.loadAsync(plugin, pure.configuration, settings.settings.preferredArenaSelection, queue, worker)
             val kits = KitRegistry.loadCandidateAsync(plugin, pure.configuration, pure.loadouts, pure.bundledLoadouts, queue, worker)
             arenas.thenCombine(kits) { arenas, kits -> pure to PreparedReload(settings, arenas, kits, pure.locales,
-                pure.serverNames, guiItems, pure.menus, pure.revision) }
+                pure.serverNames, pure.revision) }
         }.thenCompose { it } }.thenCompose { (pure, prepared) -> tasks.callSync(token) {
             beforeCommit()
             Unit
@@ -209,7 +203,7 @@ internal class ArcDuelsConfigReloader(
 
     private data class PureReload(val revision: ConfigFileSnapshot.Revision, val configuration: YamlConfiguration,
         val loadouts: YamlConfiguration, val bundledLoadouts: YamlConfiguration, val locales: LocaleService,
-        val menus: PaperMenuConfiguration, val serverNames: ServerDisplayNames, val arcRedis: YamlConfiguration?)
+        val serverNames: ServerDisplayNames, val arcRedis: YamlConfiguration?)
 
     private fun commit(generation: Long, configuration: YamlConfiguration, prepared: PreparedReload): ArcDuelsReloadReport {
         check(plugin.server.isPrimaryThread)
@@ -226,8 +220,6 @@ internal class ArcDuelsConfigReloader(
             // immutable backing state makes the next render observe the new generation.
             locales.replaceWith(prepared.locales)
             serverNames.replaceWith(prepared.serverNames)
-            guiItems.replaceWith(prepared.guiItems)
-            commitMenus(prepared.menus)
             challenges.updateTtl(committed.snapshot.settings.challengeTimeout)
 
             val immediateArenaCount =
@@ -312,13 +304,11 @@ internal class ArcDuelsConfigReloader(
         ConfigFileSnapshot.capture(sourceFiles().associate { it.toPath() to MAX_CONFIG_FILE_BYTES })
 
     private fun sourceFiles(): List<File> =
-        listOf(configFile(), loadoutsFile(), guiLayoutsFile()) + localeFiles().values + arcRedisSourceFiles()
+        listOf(configFile(), loadoutsFile()) + localeFiles().values + arcRedisSourceFiles()
 
     private fun configFile(): File = File(plugin.dataFolder, "config.yml")
 
     private fun loadoutsFile(): File = File(plugin.dataFolder, "loadouts.yml")
-
-    private fun guiLayoutsFile(): File = File(plugin.dataFolder, ArcDuelsMenuLayouts.RESOURCE)
 
     private fun localeFiles(): Map<String, File> =
         mapOf(
@@ -338,8 +328,6 @@ internal class ArcDuelsConfigReloader(
         val kits: KitRegistry,
         val locales: LocaleService,
         val serverNames: ServerDisplayNames,
-        val guiItems: GuiItemCatalog,
-        val menus: PaperMenuConfiguration,
         val sourceRevision: ConfigFileSnapshot.Revision,
     )
 

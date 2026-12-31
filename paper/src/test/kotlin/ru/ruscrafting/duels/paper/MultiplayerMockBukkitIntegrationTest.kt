@@ -12,8 +12,6 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.attribute.Attribute
-import org.bukkit.inventory.Inventory
-import org.bukkit.event.inventory.ClickType
 import org.bukkit.Material
 import org.bukkit.event.player.PlayerCommandPreprocessEvent
 import org.bukkit.event.player.PlayerMoveEvent
@@ -42,27 +40,26 @@ import java.util.Locale
 import java.util.concurrent.CompletableFuture
 
 class MultiplayerMockBukkitIntegrationTest : StringSpec({
-    "setup refresh keeps the same inventory and child kit screen preserves selections" {
+    "group selectors return to the same draft and closing the flow clears the selection" {
         MockBukkitTestRuntime.open().use { paper ->
             failOnUnsupportedMockBukkitOperation {
                 multiplayerHarness(paper, listOf("GroupHost", "Alpha", "Bravo")).use { harness ->
                     val gui = harness.registerGui()
                     val host = harness.players.first().apply { setLocale(Locale.ENGLISH) }
                     gui.open(host)
-                    host.click(10)
-                    val setupInventory = host.openInventory.topInventory
-                    host.click(28)
-                    host.openInventory.topInventory shouldBe setupInventory
-                    host.click(32)
-                    (host.openInventory.topInventory === setupInventory) shouldBe false
-                    host.click(10)
-                    paper.performTicks(1)
-                    (host.openInventory.topInventory === setupInventory) shouldBe false
-                    host.closeInventory()
-                    paper.performTicks(1)
-                    host.openInventory.topInventory shouldBe null
+                    harness.click(host, "players", "player_0", "exit", "layout", "two_teams", "equipment", "kits")
+                    harness.screen(host).id shouldBe "duels.group_kits"
+                    harness.click(host, "kit_0")
+                    harness.body(host).contains("two teams") shouldBe true
+                    harness.body(host).contains("Archer") shouldBe true
+                    harness.click(host, "players")
+                    harness.dialogs.label("player_0") shouldBe "✔ Alpha"
+                    harness.click(host, "exit", "exit")
+                    harness.dialogs.current(host) shouldBe null
+                    gui.activeFlowCount() shouldBe 0
                     gui.open(host)
-                    host.openInventory.topInventory.getItem(10).plainLore().contains("selected / ready") shouldBe false
+                    harness.click(host, "players")
+                    harness.dialogs.label("player_0") shouldBe "Alpha"
                 }
             }
         }
@@ -75,23 +72,19 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     val gui = harness.registerGui()
                     val host = harness.players.first().apply { setLocale(Locale.ENGLISH) }
                     gui.open(host)
-                    host.click(10)
-                    val selectedLore = host.openInventory.topInventory.getItem(10).plainLore()
-                    host.click(29)
-                    val objectiveNames = listOf(10, 11, 12, 13, 14).map { slot -> host.openInventory.topInventory.getItem(slot).plainName() }
+                    harness.click(host, "players", "player_0", "exit", "objective")
+                    val objectiveNames = harness.screen(host).buttons
+                        .filterNot { it.id.value.startsWith("fill_") }.map { it.label.caption() }
                     objectiveNames.shouldHaveSize(5)
                     objectiveNames.toSet().shouldHaveSize(5)
-                    host.closeInventory()
-                    paper.performTicks(1)
-                    host.openInventory.topInventory.getItem(10).plainLore() shouldBe selectedLore
-                    host.openInventory.topInventory.getItem(29)?.type shouldBe Material.TARGET
-                    host.click(29)
-                    host.click(12)
-                    paper.performTicks(1)
-                    host.openInventory.topInventory.getItem(32)?.type shouldBe Material.SLIME_BALL
-                    host.openInventory.topInventory.getItem(30)?.type shouldBe Material.CHEST
-                    host.click(30)
-                    host.openInventory.topInventory.getItem(30)?.type shouldBe Material.CHEST
+                    harness.click(host, "exit", "players")
+                    harness.dialogs.label("player_0") shouldBe "✔ Alpha"
+                    harness.click(host, "exit", "objective", "sumo")
+                    harness.body(host).contains("Sumo") shouldBe true
+                    harness.body(host).contains("Mode kit") shouldBe true
+                    harness.has(host, "equipment") shouldBe false
+                    harness.click(host, "objective", "elimination")
+                    harness.has(host, "equipment") shouldBe true
                 }
             }
         }
@@ -109,38 +102,27 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     host.setLocale(Locale.ENGLISH)
 
                     gui.open(host)
-                    host.openInventory.topInventory.getItem(40)?.type shouldBe Material.GRAY_STAINED_GLASS_PANE
-                    (10..14).forEach { slot ->
-                        host.click(slot).isCancelled shouldBe true
-                    }
-                    host.click(28)
-                    host.click(28)
-                    host.click(30)
-                    host.click(32)
-                    host.click(15)
-                    paper.performTicks(1)
-                    host.click(34)
+                    harness.click(host, "players")
+                    repeat(5) { harness.click(host, "player_$it") }
+                    harness.click(host, "exit", "layout", "three_teams", "equipment", "per_player", "kits", "kit_5", "invite")
 
                     val members = harness.players.drop(1)
                     val lobbyIds = members.map { member ->
-                        val topBeforeAccept: Inventory? = member.openInventory.topInventory
-                        topBeforeAccept shouldBe null
+                        harness.dialogs.current(member) shouldBe null
                         val invitation = requireNotNull(member.nextComponentMessage())
                         val commands = invitation.runCommands()
                         commands.any { it.startsWith("/duel group open ") } shouldBe true
                         commands.any { it.startsWith("/duel group decline ") } shouldBe true
                         val lobbyId = java.util.UUID.fromString(commands.first { it.startsWith("/duel group open ") }.substringAfterLast(' '))
                         gui.openInvitation(member, lobbyId)
-                        member.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_CONCRETE
+                        harness.has(member, "accept") shouldBe true
                         lobbyId
                     }
                     lobbyIds.distinct().size shouldBe 1
-                    members[0].click(32, ClickType.RIGHT)
-                    members[1].click(32, ClickType.RIGHT)
-                    members[1].click(32, ClickType.RIGHT)
-                    members.forEach { member ->
-                        member.click(34).isCancelled shouldBe true
-                    }
+                    harness.click(members[0], "kits", "kit_1")
+                    harness.click(members[1], "kits", "kit_2")
+                    members.forEach { member -> harness.click(member, "accept") }
+                    harness.players.forEach { harness.dialogs.current(it) shouldBe null }
 
                     paper.performTicks(4)
                     harness.teleports.completeAll()
@@ -173,23 +155,18 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     host.setLocale(Locale.ENGLISH)
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(43)
-                    host.openInventory.topInventory.getItem(10).plainName() shouldBe "Candidate11"
-                    host.click(10)
-                    host.click(37)
-                    host.openInventory.topInventory.getItem(10).plainLore().contains("selected / ready") shouldBe true
+                    harness.click(host, "players", "player_0", "next")
+                    harness.dialogs.label("player_0") shouldBe "Candidate08"
+                    harness.click(host, "player_0", "previous")
+                    harness.dialogs.label("player_0") shouldBe "✔ Candidate00"
+                    harness.click(host, "exit", "invite", "roster")
+                    val roster = harness.body(host)
+                    listOf("GroupHost", "Candidate00", "Candidate08").forEach { roster.contains(it) shouldBe true }
+                    roster.contains("Candidate09") shouldBe false
 
-                    host.click(34)
-                    val lobbyPlayers = host.openInventory.topInventory.contents
-                        .filterNotNull()
-                        .filter { it.type == Material.PLAYER_HEAD }
-                        .map { it.plainName() }
-                    lobbyPlayers shouldContainExactlyInAnyOrder listOf("GroupHost", "Candidate00", "Candidate11")
-
-                    host.click(36)
+                    harness.click(host, "exit", "cancel")
                     gui.open(harness.players[1])
-                    harness.players[1].openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+                    harness.has(harness.players[1], "players") shouldBe true
                     harness.manager.activeCount() shouldBe 0
                 }
             }
@@ -219,17 +196,13 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     val host = harness.players.first()
 
                     gui.open(host)
-                    val shownNames = (10..11).mapNotNull { slot ->
-                        host.openInventory.topInventory.getItem(slot)?.itemMeta?.displayName()
-                            ?.let(PlainTextComponentSerializer.plainText()::serialize)
-                    }
+                    harness.click(host, "players")
+                    val shownNames = (0..1).map { harness.dialogs.label("player_$it") }
                     shownNames shouldContainExactly listOf("Alpha", "RemotePlayer")
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.click(host, "player_0", "player_1", "exit", "invite")
 
                     sent.single { it.type == GroupLobbyMessageType.OFFER }.targetId?.value shouldBe remoteId
-                    host.click(36)
+                    harness.click(host, "cancel")
                     gui.close()
                     bus.close()
                     networkPlayers.close()
@@ -277,8 +250,7 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     victimRedis.simulateExternalMessage(CrossServerGroupBus.CHANNEL, payload, hostServer.value)
                     paper.performTicks(2)
 
-                    val topBeforeOpen: Inventory? = victim.openInventory.topInventory
-                    topBeforeOpen shouldBe null
+                    harness.dialogs.current(victim) shouldBe null
                     val invitation = requireNotNull(victim.nextComponentMessage())
                     invitation.runCommands() shouldContainExactlyInAnyOrder listOf(
                         "/duel group open $lobbyId",
@@ -286,7 +258,7 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     )
 
                     gui.openInvitation(victim, lobbyId)
-                    victim.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_CONCRETE
+                    harness.has(victim, "accept") shouldBe true
 
                     gui.close()
                     victimBus.close()
@@ -330,15 +302,13 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     )
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.invitePair(host)
                     val invitation = requireNotNull(local.nextComponentMessage())
                     val lobbyId = java.util.UUID.fromString(
                         invitation.runCommands().first { it.startsWith("/duel group open ") }.substringAfterLast(' '),
                     )
                     gui.openInvitation(local, lobbyId)
-                    local.click(34)
+                    harness.click(local, "accept")
 
                     val offer = sent.single { it.type == GroupLobbyMessageType.OFFER }
                     val accepted = offer.copy(
@@ -440,23 +410,20 @@ class MultiplayerMockBukkitIntegrationTest : StringSpec({
                     val host = harness.players.first()
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                    harness.invitePair(host)
+                    harness.has(host, "cancel") shouldBe true
                     val unrelated = Bukkit.createInventory(null, 9)
                     harness.players[1].openInventory(unrelated)
 
                     paper.performTicks(899)
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                    harness.has(host, "cancel") shouldBe true
                     clockMillis += 45_000L
                     paper.performTicks(1)
-                    val topAfterTimeout: Inventory? = host.openInventory.topInventory
-                    topAfterTimeout shouldBe null
+                    harness.dialogs.current(host) shouldBe null
                     harness.players[1].openInventory.topInventory shouldBe unrelated
 
                     gui.open(harness.players[1])
-                    harness.players[1].openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+                    harness.has(harness.players[1], "players") shouldBe true
                     harness.manager.activeCount() shouldBe 0
                 }
             }

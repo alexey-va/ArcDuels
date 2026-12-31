@@ -1,31 +1,21 @@
 package ru.ruscrafting.duels.paper
 
-import io.papermc.paper.datacomponent.DataComponentTypes
-import io.papermc.paper.datacomponent.item.ResolvableProfile
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
 import net.kyori.adventure.text.event.HoverEvent
-import net.kyori.adventure.text.format.TextDecoration
-import org.bukkit.Material
+import net.kyori.adventure.text.format.NamedTextColor
+import net.kyori.adventure.text.format.TextColor
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
-import org.bukkit.event.inventory.ClickType
-import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
-import org.bukkit.inventory.ItemFlag
-import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
-import ru.arc.core.BukkitTaskScheduler
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.whenCompleteSync
-import ru.arc.paper.menu.DEFAULT_MENU_CLICKS
+import ru.arc.paper.menu.DialogTables
+import ru.arc.paper.menu.PaperDialogRuntime
 import ru.arc.paper.network.BackendTransferResult
-import ru.arc.paper.menu.PaperMenuConfiguration
-import ru.arc.paper.menu.PaperMenuFrame
-import ru.arc.paper.menu.PaperMenuRuntime
-import ru.arc.paper.menu.regionFrame
 import ru.ruscrafting.duels.domain.DuelMode
 import ru.ruscrafting.duels.domain.ArenaSelection
 import ru.ruscrafting.duels.domain.DuelRules
@@ -74,21 +64,24 @@ internal class MultiplayerGuiService(
     private val playerDataReady: (Player) -> Boolean = { true },
     private val clock: Clock = Clock.systemUTC(),
     private val runtimeSettings: () -> ArcDuelsRuntimeSettings? = { null },
-    private val guiItems: GuiItemCatalog = GuiItemCatalog.load(plugin),
-    private val menuLayouts: ArcDuelsMenuLayouts = ArcDuelsMenuLayouts.load(plugin),
+    private val dialogs: PaperDialogRuntime,
     private val preferredArenaSelection: () -> ArenaSelection? = { null },
-    private val backAction: (Player) -> Unit,
 ) : Listener, AutoCloseable, MultiplayerInvitationActions {
     private data class Draft(
         val hostId: UUID,
-        val selected: LinkedHashSet<UUID> = linkedSetOf(),
+        val selected: LinkedHashMap<UUID, DuelTarget> = linkedMapOf(),
         var layout: MultiplayerLayout = MultiplayerLayout.FREE_FOR_ALL,
         var kitPolicy: MultiplayerKitPolicy = MultiplayerKitPolicy.SHARED,
         var objective: DuelObjectiveType = DuelObjectiveType.ELIMINATION,
         var hostKit: KitId,
         var sharedKit: KitId,
         var page: Int = 0,
-    )
+    ) {
+        val size: Int get() = selected.size + 1
+        val chosenKit: KitId get() = if (kitPolicy == MultiplayerKitPolicy.SHARED) sharedKit else hostKit
+        val canInvite: Boolean get() = size in MIN_MULTIPLAYER_PARTICIPANTS..MAX_MULTIPLAYER_PARTICIPANTS &&
+            size >= (layout.teamCount ?: 1)
+    }
 
     private data class Lobby(
         val id: UUID,
@@ -116,6 +109,7 @@ internal class MultiplayerGuiService(
         var kitId: KitId,
         var accepted: Boolean = false,
         var preparing: Boolean = false,
+        var ready: Boolean = false,
     )
 
     private enum class LobbyPhase { INVITING, PREPARING, STARTING }
@@ -128,35 +122,34 @@ internal class MultiplayerGuiService(
     private val preparationInFlight = mutableSetOf<Pair<UUID, UUID>>()
     private val preparationRetryScheduled = mutableSetOf<Pair<UUID, UUID>>()
     private val networkSubscription = groupBus?.subscribe { message -> tasks.runSync { onNetworkMessage(message) } }
-    private val menuRuntimeDelegate = lazy { PaperMenuRuntime(plugin, BukkitTaskScheduler(plugin), menuLayouts.current()) }
-    private val menuRuntime by menuRuntimeDelegate
-    private val frameHolders = java.util.IdentityHashMap<PaperMenuFrame, MultiplayerHolder>()
-    private val activeFrames = mutableMapOf<UUID, MultiplayerHolder>()
-    private val activeContents = mutableMapOf<UUID, ru.arc.paper.menu.PaperMenuContent>()
-    private val menuTransitions = mutableSetOf<UUID>()
+    // Owned by the lobby visit, including its roster and kit picker, until Back or Close.
+    private val shownLobbies = mutableMapOf<UUID, UUID>()
 
-    internal fun activeFlowCount(): Int {
-        val openDrafts =
-            drafts.keys.count { playerId ->
-                plugin.server.getPlayer(playerId)?.let { player ->
-                    activeFrames[playerId] is SetupHolder && menuRuntime.session(player) != null
-                } == true
-            }
-        return openDrafts + lobbies.size + remoteInvites.size + preparationInFlight.size + preparationRetryScheduled.size
+    internal fun activeFlowCount(): Int =
+        drafts.size + lobbies.size + remoteInvites.size + preparationInFlight.size + preparationRetryScheduled.size
+
+    private fun view(player: Player) = DuelDialogView(player, locales, dialogs)
+
+    private fun notice(player: Player, key: String) = with(view(player)) {
+        drafts.remove(player.uniqueId)
+        shownLobbies.remove(player.uniqueId)
+        show("group", body = listOf(panel(text("group.$key"))))
     }
 
     fun open(player: Player) {
-        if (busy(player)) {
-            player.sendMessage(locales.notice(player, "multiplayer.busy"))
-            return
+        if (!dialogs.ownsCurrentVisit(player)) dialogs.beginFlow(player)
+        if (busy(player)) return notice(player, "busy")
+        val invite = remoteInvites[player.uniqueId]
+        if (invite != null) {
+            if (expireRemoteInviteIfNeeded(player, invite)) return notice(player, "unavailable")
+            return openLobby(player, invite.message.lobbyId)
         }
-        remoteInvites[player.uniqueId]?.let { return openRemoteLobby(player, it) }
-        lobbyByPlayer[player.uniqueId]?.let(lobbies::get)?.let { return openLobby(player, it) }
+        lobbyByPlayer[player.uniqueId]?.let(lobbies::get)?.let { lobby ->
+            if (expireLocalLobbyIfNeeded(lobby)) return notice(player, "unavailable")
+            return openLobby(player, lobby.id)
+        }
         val availableKits = kits.all()
-        val firstKit = availableKits.firstOrNull()?.id ?: run {
-            player.sendMessage(locales.notice(player, "multiplayer.no-kits"))
-            return
-        }
+        val firstKit = availableKits.firstOrNull()?.id ?: return notice(player, "no-kits")
         val settings = runtimeSettings()
         val defaultKit = kits.defaultId().takeIf(kits::contains) ?: firstKit
         val draft =
@@ -179,13 +172,15 @@ internal class MultiplayerGuiService(
         val localLobby = lobbyByPlayer[player.uniqueId]?.let(lobbies::get)
         if (localLobby?.id == lobbyId && localLobby.phase == LobbyPhase.INVITING && player.uniqueId != localLobby.hostId) {
             if (expireLocalLobbyIfNeeded(localLobby)) return
-            openLobby(player, localLobby)
+            dialogs.beginFlow(player)
+            openLobby(player, lobbyId)
             return
         }
         val remote = remoteInvites[player.uniqueId]
         if (remote?.message?.lobbyId == lobbyId && !remote.preparing) {
             if (expireRemoteInviteIfNeeded(player, remote)) return
-            openRemoteLobby(player, remote)
+            dialogs.beginFlow(player)
+            openLobby(player, lobbyId)
             return
         }
         player.sendMessage(locales.notice(player, "multiplayer.invite-unavailable"))
@@ -202,43 +197,22 @@ internal class MultiplayerGuiService(
         if (remote?.message?.lobbyId == lobbyId && !remote.preparing) {
             if (expireRemoteInviteIfNeeded(player, remote)) return
             if (!publishResponse(remote.message, player.uniqueId, GroupLobbyResponse.DECLINED, null)) {
-                player.sendMessage(locales.notice(player, "multiplayer.network-unavailable"))
+                if (shownLobbies[player.uniqueId] == lobbyId && dialogs.ownsCurrentVisit(player)) {
+                    openLobby(player, lobbyId, view(player).text("group.network"))
+                } else player.sendMessage(locales.notice(player, "multiplayer.network-unavailable"))
                 return
             }
             remoteInvites.remove(player.uniqueId, remote)
-            closeLobbyInventory(player, lobbyId)
+            closeLobbyDialog(player, lobbyId)
             player.sendMessage(locales.notice(player, "multiplayer.declined-self"))
             return
         }
         player.sendMessage(locales.notice(player, "multiplayer.invite-unavailable"))
     }
 
-    private fun handleClick(player: Player, holder: MultiplayerHolder, slot: Int, clickType: ClickType = ClickType.LEFT) {
-        when (holder) {
-            is SetupHolder -> handleSetupClick(player, holder, slot, clickType)
-            is LobbyHolder -> handleLobbyClick(player, holder, slot, clickType)
-            is RemoteLobbyHolder -> handleRemoteLobbyClick(player, holder, slot, clickType)
-            is ChildHolder -> handleChildClick(player, holder, slot)
-        }
-    }
-
-    @EventHandler
-    fun onClose(event: InventoryCloseEvent) {
-        val holder = activeFrames.remove(event.player.uniqueId)
-        activeContents.remove(event.player.uniqueId)
-        if (holder is SetupHolder && menuTransitions.remove(event.player.uniqueId).not()) drafts.remove(holder.hostId)
-        if (holder is ChildHolder) {
-            plugin.server.scheduler.runTask(plugin, Runnable {
-                plugin.server.getPlayer(holder.hostId)?.let { player -> drafts[holder.hostId]?.let { openSetup(player, it) } }
-            })
-        }
-    }
-
     @EventHandler
     fun onQuit(event: PlayerQuitEvent) {
-        activeFrames.remove(event.player.uniqueId)
-        activeContents.remove(event.player.uniqueId)
-        menuTransitions.remove(event.player.uniqueId)
+        shownLobbies.remove(event.player.uniqueId)
         drafts.remove(event.player.uniqueId)
         remoteInvites[event.player.uniqueId]?.let { invite ->
             if (!invite.preparing) publishResponse(invite.message, event.player.uniqueId, GroupLobbyResponse.DECLINED, null)
@@ -254,138 +228,217 @@ internal class MultiplayerGuiService(
             ?.let(::scheduleNetworkStartCheck)
     }
 
-    private fun openSetup(player: Player, draft: Draft) {
-        val available = targets.players()
-            .filter { target ->
-                if (target.uniqueId == player.uniqueId || target.uniqueId in lobbyByPlayer) return@filter false
-                val local = plugin.server.getPlayer(target.uniqueId) ?: return@filter true
-                !busy(local)
+    /** Draft and waiting room share the group visit. Sending invites retires the draft atomically. */
+    private fun openSetup(player: Player, draft: Draft, warning: Component? = null) {
+        if (drafts[player.uniqueId] !== draft || player.uniqueId in lobbyByPlayer || player.uniqueId in remoteInvites) {
+            drafts.remove(player.uniqueId)
+            return open(player)
+        }
+        if (busy(player)) return notice(player, "busy")
+        if (!kits.contains(draft.chosenKit)) return open(player)
+        val kit = kits.get(draft.chosenKit)
+        with(view(player)) {
+            val body = buildList {
+                add(facts(
+                    text("group.players") to participantCount(draft.size),
+                    *ruleFacts(player, draft.layout, draft.objective, draft.kitPolicy, kit),
+                ))
+                if (warning != null) add(panel(warning))
             }
-        val page = pageWindow(available, draft.page, PLAYER_SLOTS.size)
-        draft.page = page.index
-        val shown = page.items
-        val holder = SetupHolder(draft.hostId, page.index, page.hasPrevious, page.hasNext)
-        val inventory = create(holder, locales.component(player, "multiplayer.menu.setup-title"))
-        shown.forEachIndexed { index, target ->
-            val slot = PLAYER_SLOTS[index]
-            holder.players[slot] = target.uniqueId
-            inventory.setItem(
-                slot,
-                playerHead(
-                    player,
-                    NetworkGroupParticipant(PlayerId(target.uniqueId), target.name, target.server),
-                    target.uniqueId in draft.selected,
-                    assignedTeam(draft, target.uniqueId),
-                    interactive = true,
-                ),
-            )
+            val actions = buildList {
+                add(action("players", 0x10A000, text("group.actions.players")) { openPlayers(player, draft) })
+                add(action("layout", 0x10A012, text("group.actions.layout"), text("group.teams")) {
+                    openLayout(player, draft)
+                })
+                add(action("objective", 0x10A014, text("group.actions.objective")) { openObjectives(player, draft) })
+                if (draft.objective.controlledKit() == null) {
+                    add(action("equipment", 0x10A01E, text("group.actions.equipment"), kitTip(kit)) {
+                        openPolicy(player, draft)
+                    })
+                } else add(landscape("fill_equipment"))
+                if (draft.canInvite) {
+                    add(action("invite", 0xF9062, text("group.actions.invite"), text("group.confirm-tip")) {
+                        createLobby(player, draft)
+                    })
+                    add(action("roster", 0x10A018, text("group.actions.roster")) {
+                        openDraftRoster(player, draft)
+                    })
+                } else {
+                    add(landscape("fill_invite"))
+                    add(landscape("fill_roster"))
+                }
+            }
+            show("group", body = body, buttons = actions, reopen = { openSetup(player, draft) },
+                onDismiss = { if (drafts[player.uniqueId] === draft) drafts.remove(player.uniqueId) })
         }
-        if (shown.isEmpty()) inventory.setItem(22, item(player, Material.BARRIER, "multiplayer.menu.no-players"))
-        inventory.setItem(28, item(player, layoutMaterial(draft.layout), "multiplayer.menu.layout", "multiplayer.menu.layout-lore", value(player, layoutKey(draft.layout))))
-        val controlledObjective = draft.objective.controlledKit()
-        inventory.setItem(
-            30,
-            item(
-                player,
-                policyMaterial(draft.kitPolicy),
-                "multiplayer.menu.kit-policy",
-                if (controlledObjective == null) "multiplayer.menu.kit-policy-lore" else "multiplayer.menu.readonly-lore",
-                value(player, policyKey(draft.kitPolicy)),
-            ),
-        )
-        inventory.setItem(29, item(player, Material.TARGET, "multiplayer.menu.objective", "multiplayer.menu.objective-lore", value(player, objectiveKey(draft.objective))))
-        val selectedKit = if (draft.kitPolicy == MultiplayerKitPolicy.SHARED) draft.sharedKit else draft.hostKit
-        inventory.setItem(32, kitButton(player, kits.get(selectedKit), draft.kitPolicy, interactive = true))
-        val total = draft.selected.size + 1
-        val ready = total in MIN_MULTIPLAYER_PARTICIPANTS..MAX_MULTIPLAYER_PARTICIPANTS && teamsValid(draft, total)
-        inventory.setItem(
-            34,
-            item(
-                player,
-                if (ready) Material.LIME_CONCRETE else Material.GRAY_CONCRETE,
-                if (ready) "multiplayer.menu.invite" else "multiplayer.menu.invite-disabled",
-                if (ready) "multiplayer.menu.invite-lore" else "multiplayer.menu.invite-disabled-lore",
-                LocaleService.text("players", total),
-            ),
-        )
-        inventory.setItem(36, roleItem(player, "back", Material.BLUE_STAINED_GLASS_PANE, "menu.common.back", "multiplayer.menu.back-lore"))
-        if (page.hasPrevious) inventory.setItem(37, roleItem(player, "previous", Material.ARROW, "menu.common.previous"))
-        if (page.totalPages > 1) {
-            inventory.setItem(
-                40,
-                roleItem(
-                    player,
-                    "info",
-                    Material.CLOCK,
-                    "menu.common.page",
-                    values = arrayOf(LocaleService.text("page", page.index + 1), LocaleService.text("pages", page.totalPages)),
-                ),
-            )
-        }
-        if (page.hasNext) inventory.setItem(43, roleItem(player, "next", Material.SPECTRAL_ARROW, "menu.common.next"))
-        show(player, inventory)
     }
 
-    private fun handleSetupClick(player: Player, holder: SetupHolder, slot: Int, clickType: ClickType) {
-        val draft = drafts[holder.hostId] ?: return open(player)
-        holder.players[slot]?.let { playerId ->
-            if (!draft.selected.add(playerId)) draft.selected.remove(playerId)
-            return openSetup(player, draft)
+    private fun DuelDialogView.participantCount(size: Int): Component =
+        text(if (size < MIN_MULTIPLAYER_PARTICIPANTS) "group.need-more" else "group.count",
+            LocaleService.text("count", size), LocaleService.text("total", MAX_MULTIPLAYER_PARTICIPANTS),
+            LocaleService.text("min", MIN_MULTIPLAYER_PARTICIPANTS))
+
+    private fun DuelDialogView.ruleFacts(
+        player: Player,
+        layout: MultiplayerLayout,
+        objective: DuelObjectiveType,
+        policy: MultiplayerKitPolicy,
+        kit: DuelKit,
+    ): Array<Pair<Component, Component>> = arrayOf(
+        text("group.format") to locales.component(player, layoutKey(layout)),
+        text("group.objective") to text("modes.${objective.key}.name"),
+        kitFact(objective, policy, kit),
+    )
+
+    private fun DuelDialogView.kitFact(
+        objective: DuelObjectiveType,
+        policy: MultiplayerKitPolicy,
+        kit: DuelKit,
+    ): Pair<Component, Component> {
+        val label = when {
+            objective.controlledKit() != null -> "fixed-kit"
+            policy == MultiplayerKitPolicy.SHARED -> "shared-kit"
+            else -> "personal-kit"
         }
-        when (slot) {
-            28 -> {
-                draft.layout = when (draft.layout) {
-                    MultiplayerLayout.FREE_FOR_ALL -> MultiplayerLayout.TWO_TEAMS
-                    MultiplayerLayout.TWO_TEAMS -> MultiplayerLayout.THREE_TEAMS
-                    MultiplayerLayout.THREE_TEAMS -> MultiplayerLayout.FREE_FOR_ALL
+        return text("group.$label") to kitLabel(kit)
+    }
+
+    private fun available(hostId: UUID, target: DuelTarget): Boolean {
+        val id = target.uniqueId
+        if (id == hostId || id in lobbyByPlayer || id in remoteInvites) return false
+        if (!target.local) return true
+        val player = plugin.server.getPlayer(id) ?: return false
+        return available(player)
+    }
+
+    private fun available(player: Player): Boolean = player.isOnline && player.hasPermission(USE_PERMISSION) && !busy(player)
+
+    /** Retain the displayed name and server as well as the UUID until the host commits. */
+    private fun pruneSelection(draft: Draft): Boolean =
+        draft.selected.entries.removeIf { (id, displayed) ->
+            targets.find(id) != displayed || !available(draft.hostId, displayed)
+        }
+
+    private fun openPlayers(player: Player, draft: Draft, warning: Component? = null) {
+        val changed = pruneSelection(draft)
+        val candidates = targets.players().filter { available(draft.hostId, it) }
+        val choices = pageWindow(candidates, draft.page, PLAYERS_PER_PAGE)
+        draft.page = choices.index
+        with(view(player)) {
+            val summary = when {
+                changed -> text("group.changed")
+                warning != null -> warning
+                candidates.isEmpty() -> text("group.no-players")
+                else -> text("group.picked", LocaleService.component("count", participantCount(draft.size)))
+            }
+            val buttons = buildList {
+                choices.items.forEachIndexed { index, target ->
+                    val id = target.uniqueId
+                    val selected = id in draft.selected
+                    val team = draft.layout.teamCount?.takeIf { selected }?.let { (draft.selected.keys.indexOf(id) + 1) % it + 1 }
+                    val server = LocaleService.component("server", serverNames.display(target.server))
+                    val tip = if (team != null) text("group.selected-team", LocaleService.text("team", team), server)
+                        else text("targets.server", server)
+                    add(action("player_$index", 0x10A000, choice(Component.text(target.name), selected), tip) {
+                        val problem = when {
+                            selected -> { draft.selected.remove(id); null }
+                            targets.find(id) != target || !available(draft.hostId, target) -> text("group.changed")
+                            draft.size >= MAX_MULTIPLAYER_PARTICIPANTS ->
+                                text("group.full", LocaleService.text("max", MAX_MULTIPLAYER_PARTICIPANTS))
+                            else -> { draft.selected[id] = target; null }
+                        }
+                        openPlayers(player, draft, problem)
+                    })
                 }
-                openSetup(player, draft)
+                page(choices) { draft.page = it; openPlayers(player, draft) }
             }
-            30 -> {
-                if (draft.objective.controlledKit() == null) {
-                    draft.kitPolicy = if (draft.kitPolicy == MultiplayerKitPolicy.SHARED) MultiplayerKitPolicy.PER_PLAYER else MultiplayerKitPolicy.SHARED
-                    openSetup(player, draft)
-                }
-            }
-            32 -> {
-                menuTransitions += player.uniqueId
-                openKitSelector(player, draft)
-            }
-            29 -> {
-                menuTransitions += player.uniqueId
-                openObjectiveSelector(player, draft)
-            }
-            34 -> createLobby(player, draft)
-            36 -> {
-                drafts.remove(player.uniqueId)
-                backAction(player)
-            }
-            37 -> if (holder.hasPrevious) {
-                draft.page = holder.page - 1
-                openSetup(player, draft)
-            }
-            43 -> if (holder.hasNext) {
-                draft.page = holder.page + 1
-                openSetup(player, draft)
-            }
+            show("group_players", title("group_players", choices), listOf(panel(summary)), buttons,
+                reopen = { openPlayers(player, draft) })
         }
     }
+
+    private fun openLayout(player: Player, draft: Draft) = with(view(player)) {
+        val buttons = MultiplayerLayout.entries.map { layout ->
+            action(layout.name.lowercase(), 0x10A012, choice(locales.component(player, layoutKey(layout)), draft.layout == layout)) {
+                if (draft.layout != layout) draft.layout = layout
+                openSetup(player, draft)
+            }
+        }
+        show("group_layout", body = listOf(panel(text("group.teams"))), buttons = buttons)
+    }
+
+    private fun openObjectives(player: Player, draft: Draft) = with(view(player)) {
+        val buttons = DuelObjectiveType.entries.filter { it.controlledKit()?.let(kits::contains) != false }.map { objective ->
+            val tip = if (objective == DuelObjectiveType.KING_OF_THE_HILL) "group.koth" else "modes.${objective.key}.tip"
+            action(objective.key, objective.icon, choice(text("modes.${objective.key}.name"), draft.objective == objective),
+                text(tip)) {
+                val fixedKit = objective.controlledKit()
+                if (fixedKit != null && !kits.contains(fixedKit)) return@action openSetup(player, draft, text("group.no-kits"))
+                if (draft.objective != objective) {
+                    draft.objective = objective
+                    if (fixedKit != null) {
+                        draft.kitPolicy = MultiplayerKitPolicy.SHARED
+                        draft.sharedKit = fixedKit
+                        draft.hostKit = fixedKit
+                    }
+                }
+                openSetup(player, draft)
+            }
+        }
+        show("group_objectives", buttons = buttons)
+    }
+
+    private fun openPolicy(player: Player, draft: Draft): Unit = with(view(player)) {
+        val kit = kits.get(draft.chosenKit)
+        val buttons = buildList {
+            MultiplayerKitPolicy.entries.forEach { policy ->
+                val key = policy.name.lowercase()
+                val tip = if (policy == MultiplayerKitPolicy.SHARED) "shared-tip" else "personal-tip"
+                add(action(key, if (policy == MultiplayerKitPolicy.SHARED) 0x10A012 else 0x10A000,
+                    choice(text("group.$key"), draft.kitPolicy == policy), text("group.$tip")) {
+                    if (draft.kitPolicy != policy) draft.kitPolicy = policy
+                    openPolicy(player, draft)
+                })
+            }
+            add(action("kits", 0x10A01E, text("group.actions.kits"), kitTip(kit)) {
+                openKits(player, draft.chosenKit) { selection ->
+                    if (draft.kitPolicy == MultiplayerKitPolicy.SHARED) draft.sharedKit = selection else draft.hostKit = selection
+                    openSetup(player, draft)
+                }
+            })
+        }
+        show("group_policy", body = listOf(facts(kitFact(draft.objective, draft.kitPolicy, kit))),
+            buttons = buttons, reopen = { openPolicy(player, draft) })
+    }
+
+    private fun openKits(player: Player, selected: KitId, requestedPage: Int = 0, choose: (KitId) -> Unit) {
+        val choices = pageWindow(kits.all(), requestedPage, KITS_PER_PAGE)
+        with(view(player)) {
+            val buttons = buildList {
+                choices.items.forEachIndexed { index, kit ->
+                    add(action("kit_$index", kitIcon(kit), choice(kitLabel(kit), selected == kit.id), kitTip(kit)) {
+                        if (kits.contains(kit.id)) choose(kit.id) else open(player)
+                    })
+                }
+                page(choices) { openKits(player, selected, it, choose) }
+            }
+            show("group_kits", title("group_kits", choices), buttons = buttons)
+        }
+    }
+
+    private fun choice(label: Component, selected: Boolean): Component =
+        if (selected) Component.text("✔ ", SELECTED).append(label.color(SELECTED)) else label.color(NamedTextColor.WHITE)
 
     private fun createLobby(host: Player, draft: Draft) {
         val invitationTimeoutMillis =
             runtimeSettings()?.multiplayerInvitationTimeout?.toMillis()
                 ?: INVITE_TIMEOUT_TICKS * MILLIS_PER_TICK
-        val selected = draft.selected.mapNotNull(targets::find)
-        if (selected.size != draft.selected.size) {
-            draft.selected.retainAll(selected.mapTo(mutableSetOf(), DuelTarget::uniqueId))
-            host.sendMessage(locales.notice(host, "multiplayer.player-left"))
+        if (drafts[host.uniqueId] !== draft || busy(host) || host.uniqueId in lobbyByPlayer ||
+            host.uniqueId in remoteInvites || !kits.contains(draft.chosenKit)) {
             return openSetup(host, draft)
         }
-        val total = draft.selected.size + 1
-        if (total !in MIN_MULTIPLAYER_PARTICIPANTS..MAX_MULTIPLAYER_PARTICIPANTS || !teamsValid(draft, total)) {
-            host.sendMessage(locales.notice(host, "multiplayer.invalid-size"))
-            return openSetup(host, draft)
-        }
+        if (pruneSelection(draft) || !draft.canInvite) return openSetup(host, draft, view(host).text("group.changed"))
+        val total = draft.size
         val plannedRoster = roster(draft)
         val arenaServer = selectArenaServer(plannedRoster)
         if (arenaServer == null) {
@@ -396,33 +449,15 @@ internal class MultiplayerGuiService(
                 total,
                 draft.layout,
             )
-            host.sendMessage(
-                locales.notice(
-                    host,
-                    "multiplayer.no-arena-capacity",
-                    LocaleService.text("players", total),
-                ),
-            )
-            return openSetup(host, draft)
+            return openSetup(host, draft, view(host).text("group.capacity", LocaleService.text("players", total)))
         }
-        val memberProfiles = selected.map { target ->
-            val localPlayer = plugin.server.getPlayer(target.uniqueId)?.takeIf(Player::isOnline)
-            NetworkGroupParticipant(
-                PlayerId(target.uniqueId),
-                localPlayer?.name ?: target.name,
-                if (localPlayer != null) localServer else target.server,
-            )
-        }
-        val localMembers = memberProfiles
-            .filter { it.originServer == localServer }
-            .mapNotNull { participant -> plugin.server.getPlayer(participant.playerId.value) }
-        if (localMembers.any(::busy) || selected.any { it.uniqueId in lobbyByPlayer }) {
-            host.sendMessage(locales.notice(host, "multiplayer.player-left"))
-            return openSetup(host, draft)
+        val memberProfiles = draft.selected.values.map { NetworkGroupParticipant(PlayerId(it.uniqueId), it.name, it.server) }
+        val localMembers = memberProfiles.filter { it.originServer == localServer }.map { participant ->
+            plugin.server.getPlayer(participant.playerId.value)
+                ?: return openSetup(host, draft, view(host).text("group.changed"))
         }
         if ((arenaServer != localServer || memberProfiles.any { it.originServer != localServer }) && (groupBus == null || transfer == null)) {
-            host.sendMessage(locales.notice(host, "multiplayer.network-unavailable"))
-            return openSetup(host, draft)
+            return openSetup(host, draft, view(host).text("group.network"))
         }
         val hostProfile = NetworkGroupParticipant(PlayerId(host.uniqueId), host.name, localServer)
         val lobby = Lobby(
@@ -433,7 +468,7 @@ internal class MultiplayerGuiService(
             kitPolicy = draft.kitPolicy,
             objective = draft.objective,
             sharedKit = draft.sharedKit.takeIf { draft.kitPolicy == MultiplayerKitPolicy.SHARED },
-            acceptedKits = mutableMapOf(host.uniqueId to if (draft.kitPolicy == MultiplayerKitPolicy.SHARED) draft.sharedKit else draft.hostKit),
+            acceptedKits = mutableMapOf(host.uniqueId to draft.chosenKit),
             expiresAtEpochMillis = clock.millis() + invitationTimeoutMillis,
             arenaServer = arenaServer,
         )
@@ -457,9 +492,10 @@ internal class MultiplayerGuiService(
         }
         if (!offersPublished) {
             cancelLobby(lobby, "multiplayer.network-unavailable")
-            return
+            drafts[host.uniqueId] = draft
+            return openSetup(host, draft, view(host).text("group.network"))
         }
-        openLobby(host, lobby)
+        openLobby(host, lobby.id)
         scheduleLocalLobbyExpiry(lobby)
     }
 
@@ -545,86 +581,213 @@ internal class MultiplayerGuiService(
         )
     }
 
-    private fun openLobby(player: Player, lobby: Lobby) {
-        if (expireLocalLobbyIfNeeded(lobby)) return
-        val holder = LobbyHolder(lobby.id)
-        val inventory = create(holder, locales.component(player, "multiplayer.menu.lobby-title"))
-        lobby.participants.forEachIndexed { index, participant ->
-            val playerId = participant.playerId.value
-            val slot = PARTICIPANT_SLOTS[index]
-            inventory.setItem(
-                slot,
-                playerHead(player, participant, lobby.accepted(playerId), assignedTeam(lobby, playerId), interactive = false),
-            )
-        }
-        inventory.setItem(28, item(player, layoutMaterial(lobby.layout), "multiplayer.menu.layout", "multiplayer.menu.readonly-lore", value(player, layoutKey(lobby.layout))))
-        inventory.setItem(30, item(player, policyMaterial(lobby.kitPolicy), "multiplayer.menu.kit-policy", "multiplayer.menu.readonly-lore", value(player, policyKey(lobby.kitPolicy))))
-        inventory.setItem(29, item(player, Material.TARGET, "multiplayer.menu.objective", "multiplayer.menu.readonly-lore", value(player, objectiveKey(lobby.objective))))
-        val chosen = lobby.sharedKit ?: lobby.acceptedKits[player.uniqueId] ?: provisionalKits[player.uniqueId] ?: kits.all().first().id
-        val canChooseKit =
-            lobby.kitPolicy == MultiplayerKitPolicy.PER_PLAYER &&
-                player.uniqueId != lobby.hostId &&
-                !lobby.accepted(player.uniqueId)
-        inventory.setItem(32, kitButton(player, kits.get(chosen), lobby.kitPolicy, interactive = canChooseKit))
-        when {
-            player.uniqueId == lobby.hostId -> inventory.setItem(34, item(player, Material.CLOCK, "multiplayer.menu.waiting", "multiplayer.menu.waiting-lore", LocaleService.text("ready", lobby.acceptedKits.size), LocaleService.text("players", lobby.participantIds.size)))
-            lobby.accepted(player.uniqueId) -> inventory.setItem(34, item(player, Material.LIME_DYE, "multiplayer.menu.accepted", "multiplayer.menu.accepted-lore"))
-            else -> inventory.setItem(34, item(player, Material.LIME_CONCRETE, "multiplayer.menu.accept", "multiplayer.menu.accept-lore"))
-        }
-        inventory.setItem(36, item(player, Material.RED_CONCRETE, if (player.uniqueId == lobby.hostId) "multiplayer.menu.cancel" else "multiplayer.menu.decline", "multiplayer.menu.cancel-lore"))
-        show(player, inventory)
+    /** Only the host server knows all replies. Other servers can confirm their own player's choice. */
+    private data class Invitation(
+        val id: UUID,
+        val participants: List<NetworkGroupParticipant>,
+        val arena: ServerId,
+        val layout: MultiplayerLayout,
+        val objective: DuelObjectiveType,
+        val policy: MultiplayerKitPolicy,
+        val kit: DuelKit,
+        val host: Boolean,
+        val accepted: Boolean,
+        val replies: Set<UUID>?,
+    ) {
+        val canChoose: Boolean get() = !accepted && policy == MultiplayerKitPolicy.PER_PLAYER
     }
 
-    private fun handleLobbyClick(player: Player, holder: LobbyHolder, slot: Int, clickType: ClickType) {
-        val lobby = lobbies[holder.lobbyId] ?: return open(player)
-        if (expireLocalLobbyIfNeeded(lobby)) return
-        when (slot) {
-            32 -> if (lobby.kitPolicy == MultiplayerKitPolicy.PER_PLAYER && player.uniqueId != lobby.hostId && !lobby.accepted(player.uniqueId)) {
-                provisionalKits[player.uniqueId] = cycleKit(
-                    provisionalKits[player.uniqueId] ?: kits.all().first().id,
-                    if (clickType.isRightClick) 1 else -1,
-                )
-                openLobby(player, lobby)
+    /** Recheck membership, phase, wall clock and the exact loadout before any invited-player action. */
+    private fun invitation(player: Player, id: UUID): Invitation? {
+        val key = player.uniqueId
+        val lobby = lobbies[id]?.takeIf { lobbyByPlayer[key] == id }
+        if (lobby != null) {
+            if (expireLocalLobbyIfNeeded(lobby)) return null
+            if (lobby.phase != LobbyPhase.INVITING) {
+                notice(player, "preparing")
+                return null
             }
-            34 -> if (player.uniqueId != lobby.hostId && !lobby.accepted(player.uniqueId)) {
-                lobby.acceptedKits[player.uniqueId] = lobby.sharedKit ?: provisionalKits.remove(player.uniqueId) ?: kits.all().first().id
-                DuelLog.info(
-                    "multiplayer-participant-accepted",
-                    MatchId(lobby.id),
-                    player,
-                    "ready={}/{}",
-                    lobby.acceptedKits.size,
-                    lobby.participantIds.size,
-                )
-                if (lobby.acceptedKits.size == lobby.participantIds.size) prepareOrStartLobby(lobby) else {
-                    openLobby(player, lobby)
-                    plugin.server.getPlayer(lobby.hostId)?.let { openLobby(it, lobby) }
+            val chosen = lobby.sharedKit ?: lobby.acceptedKits[key] ?: provisionalKits[key] ?: kits.all().firstOrNull()?.id
+            if (chosen == null || !kits.contains(chosen)) {
+                cancelLobby(lobby, "multiplayer.invite-unavailable")
+                return null
+            }
+            return Invitation(id, lobby.participants, lobby.arenaServer, lobby.layout, lobby.objective, lobby.kitPolicy,
+                kits.get(chosen), lobby.hostId == key, lobby.accepted(key), lobby.acceptedKits.keys)
+        }
+        val remote = remoteInvites[key]?.takeIf { it.message.lobbyId == id }
+        if (remote == null) {
+            closeLobbyDialog(player, id)
+            return null
+        }
+        if (expireRemoteInviteIfNeeded(player, remote)) return null
+        if (remote.preparing) {
+            notice(player, "preparing")
+            return null
+        }
+        val offer = remote.message
+        if (!kits.contains(remote.kitId)) {
+            remoteInvites.remove(key, remote)
+            publishResponse(offer, key, GroupLobbyResponse.FAILED, null)
+            closeLobbyDialog(player, id)
+            player.sendMessage(locales.notice(player, "multiplayer.invite-unavailable"))
+            return null
+        }
+        return Invitation(id, offer.participants, offer.arenaServer, offer.layout, offer.objective, offer.kitPolicy,
+            kits.get(remote.kitId), host = false, accepted = remote.accepted, replies = null)
+    }
+
+    private fun openLobby(player: Player, id: UUID, warning: Component? = null) {
+        drafts.remove(player.uniqueId)
+        val offer = invitation(player, id) ?: return
+        shownLobbies[player.uniqueId] = id
+        with(view(player)) {
+            val info = buildList {
+                if (!offer.host) add(text("group.host") to Component.text(offer.participants.first().name, NamedTextColor.WHITE))
+                if (offer.accepted && offer.replies != null) {
+                    add(text("group.ready") to text("group.count", LocaleService.text("count", offer.replies.size),
+                        LocaleService.text("total", offer.participants.size)))
+                } else {
+                    add(text("group.players") to text("results.value", LocaleService.text("value", offer.participants.size)))
+                }
+                addAll(ruleFacts(player, offer.layout, offer.objective, offer.policy, offer.kit))
+                if (offer.arena != localServer) add(text("group.arena") to serverNames.display(offer.arena))
+            }
+            val body = buildList {
+                add(facts(*info.toTypedArray()))
+                if (warning != null) add(panel(warning))
+                else if (offer.accepted && !offer.host) add(panel(text("group.confirmed")))
+            }
+            val buttons = buildList {
+                if (!offer.accepted) {
+                    add(action("accept", 0xF9060, text("group.actions.accept"), kitTip(offer.kit)) {
+                        accept(player, offer)
+                    })
+                }
+                if (offer.canChoose) {
+                    add(action("kits", 0x10A01E, text("group.actions.kits"), kitTip(offer.kit)) {
+                        val current = invitation(player, id) ?: return@action
+                        if (!current.canChoose) return@action openLobby(player, id)
+                        openKits(player, current.kit.id) { chosen ->
+                            val latest = invitation(player, id) ?: return@openKits
+                            if (latest.canChoose) {
+                                val remote = remoteInvites[player.uniqueId]
+                                if (remote == null) provisionalKits[player.uniqueId] = chosen else remote.kitId = chosen
+                            }
+                            openLobby(player, id)
+                        }
+                    })
+                }
+                val roster = if (offer.replies == null) "roster" else "replies"
+                add(action("roster", 0x10A018, text("group.actions.$roster")) { openLobbyRoster(player, id) })
+                val leave = when {
+                    offer.host -> "cancel"
+                    offer.accepted -> "leave"
+                    else -> "decline"
+                }
+                add(action(leave, 0xF9071, text("group.actions.$leave"), text("group.cancel-tip")) {
+                    if (invitation(player, id) == null) return@action
+                    if (offer.host) cancelLobby(lobbies.getValue(id), "multiplayer.cancelled")
+                    else declineInvitation(player, id)
+                })
+            }
+            val title = if (offer.accepted) "group_lobby" else "group_invitation"
+            show("group", text("titles.$title"), body, buttons, reopen = { openLobby(player, id) },
+                onDismiss = { shownLobbies.remove(player.uniqueId, id) })
+        }
+    }
+
+    private fun accept(player: Player, displayed: Invitation) {
+        val id = displayed.id
+        val current = invitation(player, id) ?: return
+        if (current.accepted || current.kit !== displayed.kit) return openLobby(player, id)
+        if (busy(player)) return openLobby(player, id, view(player).text("group.busy"))
+        val key = player.uniqueId
+        val remote = remoteInvites[key]
+        if (remote != null) {
+            if (!publishResponse(remote.message, key, GroupLobbyResponse.ACCEPTED, current.kit.id)) {
+                return openLobby(player, id, view(player).text("group.network"))
+            }
+            remote.accepted = true
+            return openLobby(player, id)
+        }
+        val lobby = lobbies.getValue(id)
+        provisionalKits.remove(key)
+        lobby.acceptedKits[key] = current.kit.id
+        DuelLog.info("multiplayer-participant-accepted", MatchId(id), player, "ready={}/{}",
+            lobby.acceptedKits.size, lobby.participantIds.size)
+        onAccepted(lobby, player)
+    }
+
+    private fun onAccepted(lobby: Lobby, responder: Player? = null) {
+        if (lobby.acceptedKits.size == lobby.participantIds.size) return prepareOrStartLobby(lobby)
+        // Reopening another viewer's dialog invalidates their in-flight Accept, Leave, Cancel or Back.
+        if (responder != null) openLobby(responder, lobby.id)
+    }
+
+    private fun openDraftRoster(player: Player, draft: Draft, page: Int = 0) {
+        if (pruneSelection(draft)) return openSetup(player, draft, view(player).text("group.changed"))
+        val participants = (listOf(targets.local(player)) + draft.selected.values).map {
+            NetworkGroupParticipant(PlayerId(it.uniqueId), it.name, it.server)
+        }
+        showRoster(player, participants, draft.layout, null, page) { openDraftRoster(player, draft, it) }
+    }
+
+    private fun openLobbyRoster(player: Player, id: UUID, page: Int = 0) {
+        val offer = invitation(player, id) ?: return
+        showRoster(player, offer.participants, offer.layout, offer.replies, page) { openLobbyRoster(player, id, it) }
+    }
+
+    private fun showRoster(
+        player: Player,
+        participants: List<NetworkGroupParticipant>,
+        layout: MultiplayerLayout,
+        replies: Set<UUID>?,
+        requestedPage: Int,
+        navigate: (Int) -> Unit,
+    ) {
+        val choices = pageWindow(participants.withIndex().toList(), requestedPage, ROSTER_PER_PAGE)
+        with(view(player)) {
+            val playerHeading = text("group.player")
+            val columns = buildList {
+                val heading = if (layout.teamCount == null) playerHeading
+                    else text("group.team").append(Component.text(" · ")).append(playerHeading)
+                add(heading to 116)
+                add(text("group.server") to 62)
+                if (replies != null) add(text("group.status") to 44)
+            }
+            val rows = choices.items.map { (index, member) ->
+                buildList {
+                    val name = Component.text(member.name, if (member.playerId.value == player.uniqueId) SELF else NamedTextColor.WHITE)
+                    val team = layout.teamCount?.let { index % it + 1 }
+                    add(if (team == null) name else text("results.value", LocaleService.text("value", "$team · ")).append(name))
+                    add(serverNames.display(member.originServer))
+                    if (replies != null) add(text(if (member.playerId.value in replies) "group.accepted" else "group.waiting"))
                 }
             }
-            36 -> cancelLobby(lobby, if (player.uniqueId == lobby.hostId) "multiplayer.cancelled" else "multiplayer.declined")
+            val table = DialogTables.filledBody(rows, columns.map { it.first },
+                296, columns.map { it.second }, DialogTables.PanelSkin.NAVY)
+            val columnsCount = if (choices.totalPages == 1) 1 else 2
+            val buttons = buildList {
+                if (replies != null) {
+                    add(action("refresh", 0xF9072, text("group.actions.refresh"), width = if (columnsCount == 1) 200 else 143) {
+                        navigate(choices.index)
+                    })
+                }
+                page(choices, navigate)
+            }
+            show("group_roster", title("group_roster", choices), listOf(table), buttons, columnsCount)
         }
     }
 
     private fun prepareOrStartLobby(lobby: Lobby) {
+        val locals = lobby.participants.filter { it.originServer == localServer }
+        val online = locals.mapNotNull { plugin.server.getPlayer(it.playerId.value) }
+        if (online.size != locals.size || online.any { !available(it) }) return cancelLobby(lobby, "multiplayer.player-left")
         if (lobby.networked) return beginNetworkPreparation(lobby)
-        startLocalLobby(lobby)
-    }
-
-    private fun startLocalLobby(lobby: Lobby) {
-        val online = lobby.participantIds.mapNotNull(plugin.server::getPlayer)
-        if (online.size != lobby.participantIds.size || online.any(::busy)) return cancelLobby(lobby, "multiplayer.player-left")
-        val roster = MultiplayerRoster(
-            MultiplayerRules(lobby.layout, lobby.kitPolicy, lobby.sharedKit, modifiers = defaultMultiplayerModifiers(lobby.objective), objective = lobby.objective),
-            lobby.participantIds.mapIndexed { index, playerId ->
-                MultiplayerParticipant(
-                    playerId = PlayerId(playerId),
-                    team = lobby.layout.teamCount?.let { index % it + 1 },
-                    kitId = requireNotNull(lobby.acceptedKits[playerId]),
-                )
-            },
-        )
+        val roster = roster(lobby)
         removeLobby(lobby)
-        online.forEach { closeLobbyInventory(it, lobby.id) }
+        online.forEach { closeLobbyDialog(it, lobby.id) }
         DuelLog.info("multiplayer-start-attempt", MatchId(lobby.id), "network=false participants={}", online.size)
         sessions.start(roster, online.associateBy { PlayerId(it.uniqueId) }).whenCompleteSync(tasks) { _, failure ->
             if (failure != null) {
@@ -652,7 +815,7 @@ internal class MultiplayerGuiService(
             publish(groupMessage(lobby, GroupLobbyMessageType.CANCEL))
         }
         lobby.participantIds.mapNotNull(plugin.server::getPlayer).forEach { player ->
-            closeLobbyInventory(player, lobby.id)
+            closeLobbyDialog(player, lobby.id)
             player.sendMessage(locales.notice(player, key))
         }
         removeLobby(lobby)
@@ -663,7 +826,7 @@ internal class MultiplayerGuiService(
         if (lobby.phase != LobbyPhase.INVITING) return
         lobby.phase = LobbyPhase.PREPARING
         lobby.participantIds.mapNotNull(plugin.server::getPlayer).forEach { player ->
-            closeLobbyInventory(player, lobby.id)
+            closeLobbyDialog(player, lobby.id)
             player.sendMessage(locales.notice(player, "multiplayer.preparing"))
         }
         DuelLog.info("multiplayer-preparing", MatchId(lobby.id), "participants={}", lobby.participantIds.size)
@@ -700,7 +863,7 @@ internal class MultiplayerGuiService(
 
     private fun startNetworkLobby(lobby: Lobby, online: List<Player>) {
         if (lobby.phase != LobbyPhase.PREPARING) return
-        if (online.any { sessions.isEngaged(it) }) return cancelLobby(lobby, "multiplayer.player-left")
+        if (online.any { !it.hasPermission(USE_PERMISSION) || sessions.isEngaged(it) }) return cancelLobby(lobby, "multiplayer.player-left")
         lobby.phase = LobbyPhase.STARTING
         val roster = roster(lobby)
         val origins = lobby.participants.associate { it.playerId to it.originServer }
@@ -744,7 +907,7 @@ internal class MultiplayerGuiService(
         )
 
     private fun roster(draft: Draft): MultiplayerRoster {
-        val kitId = if (draft.kitPolicy == MultiplayerKitPolicy.SHARED) draft.sharedKit else draft.hostKit
+        val kitId = draft.chosenKit
         return MultiplayerRoster(
             MultiplayerRules(
                 draft.layout,
@@ -753,7 +916,7 @@ internal class MultiplayerGuiService(
                 modifiers = defaultMultiplayerModifiers(draft.objective),
                 objective = draft.objective,
             ),
-            (listOf(draft.hostId) + draft.selected).mapIndexed { index, playerId ->
+            (listOf(draft.hostId) + draft.selected.keys).mapIndexed { index, playerId ->
                 MultiplayerParticipant(
                     playerId = PlayerId(playerId),
                     team = draft.layout.teamCount?.let { index % it + 1 },
@@ -791,13 +954,14 @@ internal class MultiplayerGuiService(
             return
         }
         val player = plugin.server.getPlayer(targetId.value)
-        if (player == null || busy(player) || player.uniqueId in lobbyByPlayer || player.uniqueId in remoteInvites) {
+        if (player == null || !available(player) || player.uniqueId in lobbyByPlayer || player.uniqueId in remoteInvites) {
             publishResponse(message, targetId.value, GroupLobbyResponse.FAILED, null)
             return
         }
         val availableKits = kits.all()
         val initialKit = message.sharedKitId ?: availableKits.firstOrNull()?.id
-        if (initialKit == null || availableKits.none { it.id == initialKit }) {
+        val requiredKit = message.objective.controlledKit()
+        if (initialKit == null || !kits.contains(initialKit) || (requiredKit != null && message.sharedKitId != requiredKit)) {
             DuelLog.warn(
                 "multiplayer-offer-rejected",
                 MatchId(message.lobbyId),
@@ -826,9 +990,9 @@ internal class MultiplayerGuiService(
         val targetId = requireNotNull(message.targetId).value
         when (message.response) {
             GroupLobbyResponse.ACCEPTED -> {
-                if (lobby.phase != LobbyPhase.INVITING) return
+                if (lobby.phase != LobbyPhase.INVITING || lobby.accepted(targetId) || message.sourceServer == localServer) return
                 val kitId = requireNotNull(message.kitId)
-                if (kits.all().none { it.id == kitId } || (lobby.sharedKit != null && lobby.sharedKit != kitId)) {
+                if (!kits.contains(kitId) || (lobby.sharedKit != null && lobby.sharedKit != kitId)) {
                     cancelLobby(lobby, "multiplayer.player-left")
                     return
                 }
@@ -840,14 +1004,16 @@ internal class MultiplayerGuiService(
                     lobby.acceptedKits.size,
                     lobby.participantIds.size,
                 )
-                plugin.server.getPlayer(lobby.hostId)?.let { openLobby(it, lobby) }
-                if (lobby.acceptedKits.size == lobby.participantIds.size) prepareOrStartLobby(lobby)
+                onAccepted(lobby)
             }
             GroupLobbyResponse.DECLINED -> if (lobby.phase == LobbyPhase.INVITING) cancelLobby(lobby, "multiplayer.declined")
             GroupLobbyResponse.FAILED -> cancelLobby(lobby, "multiplayer.player-left")
             null -> Unit
         }
     }
+
+    /** Legacy shared-kit preparations omit the per-player map. Personal choices always require an exact match. */
+    private fun CrossServerGroupMessage.chosenKit(player: PlayerId): KitId? = participantKits[player] ?: sharedKitId
 
     private fun receivePreparation(message: CrossServerGroupMessage) {
         val now = clock.millis()
@@ -864,13 +1030,15 @@ internal class MultiplayerGuiService(
         }
         val authorized =
             if (localServer == message.hostServer) {
-                lobbies[message.lobbyId]?.takeIf { lobby -> lobby.phase == LobbyPhase.PREPARING && sameLobby(lobby, message) } != null
+                lobbies[message.lobbyId]?.let { lobby ->
+                    lobby.phase == LobbyPhase.PREPARING && sameLobby(lobby, message) &&
+                        lobby.acceptedKits.all { (id, kit) -> message.chosenKit(PlayerId(id)) == kit }
+                } == true
             } else {
                 localParticipants.all { participant ->
-                    remoteInvites[participant.playerId.value]
-                        ?.takeIf(RemoteInvite::accepted)
-                        ?.message
-                        ?.let { offer -> sameLobby(offer, message) } == true
+                    val invite = remoteInvites[participant.playerId.value]
+                    invite != null && invite.accepted && sameLobby(invite.message, message) &&
+                        message.chosenKit(participant.playerId) == invite.kitId
                 }
             }
         if (!authorized) {
@@ -888,16 +1056,25 @@ internal class MultiplayerGuiService(
                 return@forEach
             }
             val key = message.lobbyId to player.uniqueId
+            // A delayed peer (or a duplicate PREPARE) can revisit a completed snapshot after
+            // the in-flight guard has been released. READY is final for this exact offer.
+            if (lobbies[message.lobbyId]?.ready?.contains(player.uniqueId) == true) return@forEach
             remoteInvites[player.uniqueId]?.let { invite ->
+                if (invite.ready) return@forEach
                 if (!invite.accepted) {
                     publishResponse(message, participant.playerId.value, GroupLobbyResponse.FAILED, null)
                     return@forEach
                 }
                 if (!invite.preparing) {
                     invite.preparing = true
-                    closeLobbyInventory(player, message.lobbyId)
+                    closeLobbyDialog(player, message.lobbyId)
                     if (localServer != message.hostServer) player.sendMessage(locales.notice(player, "multiplayer.preparing"))
                 }
+            }
+            if (!player.hasPermission(USE_PERMISSION)) {
+                publishResponse(message, player.uniqueId, GroupLobbyResponse.FAILED, null)
+                abortPreparation(message, player, "multiplayer.invite-unavailable", recover = false)
+                return@forEach
             }
             if (!playerDataReady(player)) {
                 if (preparationRetryScheduled.add(key)) {
@@ -949,6 +1126,11 @@ internal class MultiplayerGuiService(
                         recoverLatePreparation(message, player)
                         return@whenCompleteSync
                     }
+                    if (!player.hasPermission(USE_PERMISSION)) {
+                        publishResponse(message, player.uniqueId, GroupLobbyResponse.FAILED, null)
+                        abortPreparation(message, player, "multiplayer.invite-unavailable")
+                        return@whenCompleteSync
+                    }
                     val readyPublished = publish(
                         message.copy(
                             messageId = "${message.lobbyId}:ready:${player.uniqueId}:${localServer.value}",
@@ -958,13 +1140,14 @@ internal class MultiplayerGuiService(
                         ),
                     )
                     if (!readyPublished) {
-                        failPreparationAfterPublish(message, player)
+                        abortPreparation(message, player)
                         return@whenCompleteSync
                     }
                     if (!preparationStillCurrent(message, player)) {
                         recoverLatePreparation(message, player)
                         return@whenCompleteSync
                     }
+                    remoteInvites[player.uniqueId]?.ready = true
                     if (localServer != message.arenaServer) {
                         val transferResult = transfer?.connect(player, message.arenaServer)
                         if (transferResult != BackendTransferResult.SENT) {
@@ -976,7 +1159,7 @@ internal class MultiplayerGuiService(
                                 transferResult?.name ?: "UNAVAILABLE",
                             )
                             publishResponse(message, player.uniqueId, GroupLobbyResponse.FAILED, null)
-                            failPreparationAfterPublish(message, player)
+                            abortPreparation(message, player)
                         }
                     }
                 }
@@ -1007,71 +1190,9 @@ internal class MultiplayerGuiService(
         affected.forEach { (playerId, invite) ->
             remoteInvites.remove(playerId, invite)
             plugin.server.getPlayer(playerId)?.let { player ->
-                closeLobbyInventory(player, message.lobbyId)
+                closeLobbyDialog(player, message.lobbyId)
                 player.sendMessage(locales.notice(player, "multiplayer.cancelled"))
                 if (invite.preparing && !duelSessions.requestRecovery(player)) duelSessions.handleJoin(player)
-            }
-        }
-    }
-
-    private fun openRemoteLobby(player: Player, invite: RemoteInvite) {
-        if (expireRemoteInviteIfNeeded(player, invite)) return
-        val message = invite.message
-        val selectedKit = kits.all().firstOrNull { it.id == invite.kitId }
-        if (selectedKit == null) {
-            if (remoteInvites.remove(player.uniqueId, invite)) {
-                publishResponse(message, player.uniqueId, GroupLobbyResponse.FAILED, null)
-                closeLobbyInventory(player, message.lobbyId)
-                player.sendMessage(locales.notice(player, "multiplayer.invite-unavailable"))
-            }
-            return
-        }
-        val inventory = create(RemoteLobbyHolder(message.lobbyId), locales.component(player, "multiplayer.menu.lobby-title"))
-        message.participants.forEachIndexed { index, participant ->
-            inventory.setItem(
-                PARTICIPANT_SLOTS[index],
-                playerHead(
-                    player,
-                    participant,
-                    selected = participant.playerId == message.hostId || (participant.playerId.value == player.uniqueId && invite.accepted),
-                    team = message.layout.teamCount?.let { index % it + 1 },
-                    interactive = false,
-                ),
-            )
-        }
-        inventory.setItem(28, item(player, layoutMaterial(message.layout), "multiplayer.menu.layout", "multiplayer.menu.readonly-lore", value(player, layoutKey(message.layout))))
-        inventory.setItem(30, item(player, policyMaterial(message.kitPolicy), "multiplayer.menu.kit-policy", "multiplayer.menu.readonly-lore", value(player, policyKey(message.kitPolicy))))
-        inventory.setItem(29, item(player, Material.TARGET, "multiplayer.menu.objective", "multiplayer.menu.readonly-lore", value(player, objectiveKey(message.objective))))
-        inventory.setItem(32, kitButton(player, selectedKit, message.kitPolicy, interactive = message.kitPolicy == MultiplayerKitPolicy.PER_PLAYER && !invite.accepted))
-        inventory.setItem(34, item(player, if (invite.accepted) Material.LIME_DYE else Material.LIME_CONCRETE, if (invite.accepted) "multiplayer.menu.accepted" else "multiplayer.menu.accept", if (invite.accepted) "multiplayer.menu.accepted-lore" else "multiplayer.menu.accept-lore"))
-        inventory.setItem(36, item(player, Material.RED_CONCRETE, "multiplayer.menu.decline", "multiplayer.menu.cancel-lore"))
-        show(player, inventory)
-    }
-
-    private fun handleRemoteLobbyClick(player: Player, holder: RemoteLobbyHolder, slot: Int, clickType: ClickType) {
-        val invite = remoteInvites[player.uniqueId]?.takeIf { it.message.lobbyId == holder.lobbyId } ?: return open(player)
-        if (expireRemoteInviteIfNeeded(player, invite)) return
-        when (slot) {
-            32 -> if (invite.message.kitPolicy == MultiplayerKitPolicy.PER_PLAYER && !invite.accepted) {
-                invite.kitId = cycleKit(invite.kitId, if (clickType.isRightClick) 1 else -1)
-                openRemoteLobby(player, invite)
-            }
-            34 -> if (!invite.accepted) {
-                if (publishResponse(invite.message, player.uniqueId, GroupLobbyResponse.ACCEPTED, invite.kitId)) {
-                    invite.accepted = true
-                    openRemoteLobby(player, invite)
-                } else {
-                    player.sendMessage(locales.notice(player, "multiplayer.network-unavailable"))
-                }
-            }
-            36 -> {
-                if (!publishResponse(invite.message, player.uniqueId, GroupLobbyResponse.DECLINED, null)) {
-                    player.sendMessage(locales.notice(player, "multiplayer.network-unavailable"))
-                    return
-                }
-                remoteInvites.remove(player.uniqueId, invite)
-                closeLobbyInventory(player, invite.message.lobbyId)
-                player.sendMessage(locales.notice(player, "multiplayer.declined-self"))
             }
         }
     }
@@ -1116,23 +1237,25 @@ internal class MultiplayerGuiService(
             ),
         )
 
-    private fun failPreparationAfterPublish(
+    private fun abortPreparation(
         message: CrossServerGroupMessage,
         player: Player,
+        messageKey: String = "multiplayer.network-unavailable",
+        recover: Boolean = true,
     ) {
         if (localServer == message.hostServer) {
             lobbies[message.lobbyId]
                 ?.takeIf { lobby -> sameLobby(lobby, message) }
-                ?.let { lobby -> cancelLobby(lobby, "multiplayer.network-unavailable") }
+                ?.let { lobby -> cancelLobby(lobby, messageKey) }
             return
         }
         val invite = remoteInvites[player.uniqueId]
             ?.takeIf { candidate -> sameLobby(candidate.message, message) }
             ?: return
         if (!remoteInvites.remove(player.uniqueId, invite)) return
-        closeLobbyInventory(player, message.lobbyId)
-        player.sendMessage(locales.notice(player, "multiplayer.network-unavailable"))
-        if (!duelSessions.requestRecovery(player)) duelSessions.handleJoin(player)
+        closeLobbyDialog(player, message.lobbyId)
+        player.sendMessage(locales.notice(player, messageKey))
+        if (recover && !duelSessions.requestRecovery(player)) duelSessions.handleJoin(player)
     }
 
     private fun preparationStillCurrent(
@@ -1219,15 +1342,9 @@ internal class MultiplayerGuiService(
         }
     }
 
-    private fun closeLobbyInventory(player: Player, lobbyId: UUID) {
-        val holder = activeFrames[player.uniqueId]
-        val belongsToLobby =
-            when (holder) {
-                is LobbyHolder -> holder.lobbyId == lobbyId
-                is RemoteLobbyHolder -> holder.lobbyId == lobbyId
-                else -> false
-            }
-        if (belongsToLobby) player.closeInventory()
+    private fun closeLobbyDialog(player: Player, lobbyId: UUID) {
+        if (!shownLobbies.remove(player.uniqueId, lobbyId)) return
+        if (dialogs.ownsCurrentVisit(player)) dialogs.close(player)
     }
 
     private fun expireLocalLobbyIfNeeded(lobby: Lobby): Boolean {
@@ -1251,7 +1368,7 @@ internal class MultiplayerGuiService(
         if (clock.millis() < invite.message.expiresAtEpochMillis) return false
         if (remoteInvites.remove(player.uniqueId, invite)) {
             publishResponse(invite.message, player.uniqueId, GroupLobbyResponse.FAILED, null)
-            closeLobbyInventory(player, invite.message.lobbyId)
+            closeLobbyDialog(player, invite.message.lobbyId)
             player.sendMessage(locales.notice(player, "multiplayer.expired"))
             if (invite.preparing && !duelSessions.requestRecovery(player)) duelSessions.handleJoin(player)
         }
@@ -1272,231 +1389,37 @@ internal class MultiplayerGuiService(
     private fun busy(player: Player): Boolean =
         duelSessions.isEngaged(player) || duelSessions.isStateLocked(player) || sessions.isEngaged(player)
 
-    private fun cycleKit(current: KitId, direction: Int): KitId {
-        val all = kits.all()
-        val index = all.indexOfFirst { it.id == current }
-        return all[Math.floorMod(index + direction, all.size)].id
-    }
-
-    private fun openObjectiveSelector(player: Player, draft: Draft) {
-        val holder = ChildHolder(draft.hostId, ChildKind.OBJECTIVE)
-        val inventory = create(holder, locales.component(player, "multiplayer.menu.objective-title"))
-        DuelObjectiveType.entries.forEachIndexed { index, objective ->
-            val slot = CHILD_SLOTS[index]
-            holder.values[slot] = objective
-            inventory.setItem(slot, item(player, Material.TARGET, objectiveKey(objective), "multiplayer.menu.objective-choice-lore"))
-        }
-        inventory.setItem(36, roleItem(player, "back", Material.BLUE_STAINED_GLASS_PANE, "menu.common.back"))
-        show(player, inventory)
-    }
-
-    private fun openKitSelector(player: Player, draft: Draft) {
-        val holder = ChildHolder(draft.hostId, ChildKind.KIT)
-        val inventory = create(holder, locales.component(player, "multiplayer.menu.kit-title"))
-        kits.all().filter { kit -> draft.objective.controlledKit()?.let(kit.id::equals) ?: true }.take(CHILD_SLOTS.size).forEachIndexed { index, kit ->
-            val slot = CHILD_SLOTS[index]
-            holder.values[slot] = kit.id
-            inventory.setItem(slot, kitButton(player, kit, draft.kitPolicy, interactive = true))
-        }
-        inventory.setItem(36, roleItem(player, "back", Material.BLUE_STAINED_GLASS_PANE, "menu.common.back"))
-        show(player, inventory)
-    }
-
-    private fun handleChildClick(player: Player, holder: ChildHolder, slot: Int) {
-        val draft = drafts[holder.hostId] ?: return player.closeInventory()
-        if (slot == 36) return player.closeInventory()
-        when (holder.kind) {
-            ChildKind.OBJECTIVE -> (holder.values[slot] as? DuelObjectiveType)?.let { objective ->
-                val controlledKit = objective.controlledKit()
-                if (controlledKit == null || kits.contains(controlledKit)) {
-                    draft.objective = objective
-                    controlledKit?.let { kit ->
-                        draft.kitPolicy = MultiplayerKitPolicy.SHARED
-                        draft.sharedKit = kit
-                        draft.hostKit = kit
-                    }
-                }
-            }
-            ChildKind.KIT -> (holder.values[slot] as? KitId)?.let { kit ->
-                if (draft.kitPolicy == MultiplayerKitPolicy.SHARED) draft.sharedKit = kit else draft.hostKit = kit
-            }
-        }
-        player.closeInventory()
-    }
-
-    private fun teamsValid(draft: Draft, size: Int): Boolean = draft.layout.teamCount?.let { size >= it } ?: true
-
-    private fun assignedTeam(draft: Draft, playerId: UUID): Int? {
-        val order = listOf(draft.hostId) + draft.selected
-        return draft.layout.teamCount?.let { teamCount -> order.indexOf(playerId).takeIf { it >= 0 }?.let { it % teamCount + 1 } }
-    }
-
-    private fun assignedTeam(lobby: Lobby, playerId: UUID): Int? =
-        lobby.layout.teamCount?.let { lobby.participantIds.indexOf(playerId) % it + 1 }
-
-    private fun openState(player: Player, selected: Boolean): Component =
-        locales.component(player, if (selected) "multiplayer.menu.selected" else "multiplayer.menu.not-selected")
-
-    private fun playerHead(
-        player: Player,
-        target: NetworkGroupParticipant,
-        selected: Boolean,
-        team: Int?,
-        interactive: Boolean,
-    ): ItemStack =
-        ItemStack(Material.PLAYER_HEAD).apply {
-            val profile = ResolvableProfile.resolvableProfile().uuid(target.playerId.value).name(target.name)
-            setData(DataComponentTypes.PROFILE, profile)
-            itemMeta = itemMeta.apply {
-                displayName(nonItalic(locales.component(player, "multiplayer.menu.player", LocaleService.text("player", target.name))))
-                lore(
-                    locales.lines(
-                        player,
-                        if (interactive) "multiplayer.menu.player-lore" else "multiplayer.menu.player-status-lore",
-                        LocaleService.component("state", openState(player, selected)),
-                        LocaleService.text("team", team?.toString() ?: "—"),
-                        LocaleService.component("server", serverNames.display(target.originServer)),
-                    ).map(::nonItalic),
-                )
-            }
-        }
-
-    private fun kitButton(
-        player: Player,
-        kit: DuelKit,
-        policy: MultiplayerKitPolicy,
-        interactive: Boolean,
-    ): ItemStack =
-        style(
-            kit.menuIcon(),
-            kit.localizedName(player, locales),
-            locales.lines(
-                player,
-                when {
-                    policy == MultiplayerKitPolicy.PER_PLAYER && interactive -> "multiplayer.menu.personal-kit-lore"
-                    policy == MultiplayerKitPolicy.PER_PLAYER -> "multiplayer.menu.personal-kit-readonly-lore"
-                    interactive -> "multiplayer.menu.shared-kit-lore"
-                    else -> "multiplayer.menu.shared-kit-readonly-lore"
-                },
-            ) + kit.contentLore(player, locales),
-        )
-
-    private fun create(holder: MultiplayerHolder, title: Component): PaperMenuFrame {
-        val filler = style(guiItems.create("background", Material.GRAY_STAINED_GLASS_PANE), Component.text(" "), emptyList())
-        return menuRuntime.regionFrame(holder.screen.id, ArcDuelsMenuLayouts.GRID, nonItalic(title), filler).also {
-            frameHolders[it] = holder
-        }
-    }
-
-    private fun show(player: Player, frame: PaperMenuFrame) {
-        val holder = requireNotNull(frameHolders.remove(frame)) { "Multiplayer menu frame has no state holder" }
-        val rendered = frame.content { slot, context -> handleClick(context.player, holder, slot, context.event.click) }
-        val content = rendered.copy(regions = rendered.regions.mapValues { (_, entries) ->
-                entries.map { it.copy(acceptedClicks = MULTIPLAYER_MENU_CLICKS) }
-            })
-        val current = activeFrames[player.uniqueId]
-        val session = menuRuntime.session(player)
-        if (current?.screen == holder.screen && session?.isOpen == true) {
-            activeFrames[player.uniqueId] = holder
-            activeContents[player.uniqueId] = content
-            session.refresh()
-            return
-        }
-        activeContents.remove(player.uniqueId)
-        menuRuntime.open(player, holder.screen.id) { activeContents[player.uniqueId] ?: content }
-        activeContents[player.uniqueId] = content
-        activeFrames[player.uniqueId] = holder
-    }
-
-    fun replaceMenus(candidate: PaperMenuConfiguration) {
-        menuLayouts.replace(candidate)
-        frameHolders.clear()
-        activeFrames.clear()
-        activeContents.clear()
-        menuTransitions.clear()
-        if (menuRuntimeDelegate.isInitialized()) menuRuntime.replace(candidate)
-    }
-
     override fun close() {
         networkSubscription?.close()
-        frameHolders.clear()
-        activeFrames.clear()
-        activeContents.clear()
-        if (menuRuntimeDelegate.isInitialized()) menuRuntime.close()
+        (drafts.keys + shownLobbies.keys).mapNotNull(plugin.server::getPlayer)
+            .filter(dialogs::ownsCurrentVisit).forEach(dialogs::close)
+        drafts.clear()
+        shownLobbies.clear()
         remoteInvites.clear()
+        lobbies.clear()
+        lobbyByPlayer.clear()
+        provisionalKits.clear()
         preparationInFlight.clear()
         preparationRetryScheduled.clear()
     }
 
-    private fun item(player: Player, material: Material, nameKey: String, loreKey: String? = null, vararg values: LocaleValue): ItemStack =
-        style(guiItems.create(nameKey, material), locales.component(player, nameKey, *values), loreKey?.let { locales.lines(player, it, *values) }.orEmpty())
-
-    private fun roleItem(
-        player: Player,
-        role: String,
-        fallback: Material,
-        nameKey: String,
-        loreKey: String? = null,
-        values: Array<out LocaleValue> = emptyArray(),
-    ): ItemStack =
-        style(
-            guiItems.create(role, fallback),
-            locales.component(player, nameKey, *values),
-            loreKey?.let { locales.lines(player, it, *values) }.orEmpty(),
-        )
-
-    private fun style(stack: ItemStack, name: Component, lore: List<Component>): ItemStack = stack.apply {
-        itemMeta = itemMeta.apply {
-            displayName(nonItalic(name))
-            lore(lore.map(::nonItalic))
-            addItemFlags(ItemFlag.HIDE_ATTRIBUTES)
-        }
-    }
-
-    private fun nonItalic(component: Component): Component = component.decoration(TextDecoration.ITALIC, false)
-    private fun value(player: Player, key: String): LocaleValue = LocaleService.component("value", locales.component(player, key))
     private fun layoutKey(layout: MultiplayerLayout): String = "multiplayer.layout.${layout.name.lowercase()}"
-    private fun policyKey(policy: MultiplayerKitPolicy): String = "multiplayer.kit-policy.${policy.name.lowercase()}"
-    private fun objectiveKey(objective: DuelObjectiveType): String = "objective.${objective.name.lowercase().replace("king_of_the_hill", "koth")}.name"
+
     private fun DuelObjectiveType.controlledKit(): KitId? = when (this) {
         DuelObjectiveType.SUMO -> KitId("sumo")
         DuelObjectiveType.BOXING, DuelObjectiveType.COMBO -> KitId("boxing")
         else -> null
     }
-    private fun layoutMaterial(layout: MultiplayerLayout): Material = when (layout) {
-        MultiplayerLayout.FREE_FOR_ALL -> Material.TNT
-        MultiplayerLayout.TWO_TEAMS -> Material.RED_WOOL
-        MultiplayerLayout.THREE_TEAMS -> Material.YELLOW_WOOL
-    }
-    private fun policyMaterial(policy: MultiplayerKitPolicy): Material =
-        if (policy == MultiplayerKitPolicy.SHARED) Material.CHEST else Material.BUNDLE
-
-    private abstract class MultiplayerHolder(val screen: ArcDuelsMenuScreen)
-    private class SetupHolder(
-        val hostId: UUID,
-        val page: Int,
-        val hasPrevious: Boolean,
-        val hasNext: Boolean,
-    ) : MultiplayerHolder(ArcDuelsMenuScreen.MULTIPLAYER_SETUP) {
-        val players = mutableMapOf<Int, UUID>()
-    }
-    private class LobbyHolder(val lobbyId: UUID) : MultiplayerHolder(ArcDuelsMenuScreen.MULTIPLAYER_LOBBY)
-    private class RemoteLobbyHolder(val lobbyId: UUID) : MultiplayerHolder(ArcDuelsMenuScreen.MULTIPLAYER_REMOTE_LOBBY)
-    private enum class ChildKind { OBJECTIVE, KIT }
-    private class ChildHolder(val hostId: UUID, val kind: ChildKind) : MultiplayerHolder(
-        if (kind == ChildKind.OBJECTIVE) ArcDuelsMenuScreen.CATALOG_MODES else ArcDuelsMenuScreen.CATALOG_KITS,
-    ) {
-        val values = mutableMapOf<Int, Any>()
-    }
 
     private companion object {
-        val MULTIPLAYER_MENU_CLICKS = DEFAULT_MENU_CLICKS + setOf(ClickType.SHIFT_LEFT, ClickType.SHIFT_RIGHT)
+        val SELECTED: TextColor = TextColor.color(0x9bd48d)
+        val SELF: TextColor = TextColor.color(0x85dfc4)
+        const val PLAYERS_PER_PAGE = 8
+        const val KITS_PER_PAGE = 12
+        const val ROSTER_PER_PAGE = 6
         const val INVITE_TIMEOUT_TICKS = 900L
         const val MAX_INVITE_TIMEOUT_TICKS = 12_000L
         const val NETWORK_START_POLL_TICKS = 1L
-        val PLAYER_SLOTS = listOf(10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22)
-        val PARTICIPANT_SLOTS = listOf(10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23)
-        val CHILD_SLOTS = listOf(10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 28)
     }
 }
 

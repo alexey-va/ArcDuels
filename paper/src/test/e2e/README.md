@@ -10,7 +10,9 @@ starting a match. Redis is unnecessary for these same-server matches.
 
 The fixture has one enabled arena on the flat world's grass surface at y=-60.
 Players return to their original locations after the normal countdown and
-celebration. Three invitation scenarios cover decline, cancellation and expiry.
+celebration. Every invitation uses the real objective, equipment and rules dialogs, opens
+combat settings and returns via the native footer before sending. Three
+invitation scenarios cover decline, cancellation and expiry.
 Three match scenarios cover:
 
 - Classic kit selection, acceptance, real melee damage and elimination, exact

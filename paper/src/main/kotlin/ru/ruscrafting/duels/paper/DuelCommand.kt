@@ -11,7 +11,7 @@ import ru.ruscrafting.duels.domain.MatchId
 import ru.ruscrafting.duels.domain.ServerId
 import java.util.UUID
 
-private const val USE_PERMISSION = "arcduels.use"
+internal const val USE_PERMISSION = "arcduels.use"
 
 /** Command dispatch already checks this node, but an open menu or delayed rematch can outlive it. */
 internal fun Player.checkDuelAccess(locales: LocaleService): Boolean {
@@ -63,7 +63,7 @@ class DuelCommand internal constructor(
                 val id = parseOptionalChallengeId(args, player) ?: if (args.size > 1) return true else null
                 controller.deny(player, id)
             }
-            "cancel", "отмена" -> if (!gui.cancelStakeInput(player)) controller.cancel(player)
+            "cancel", "отмена" -> controller.cancel(player)
             "leave", "покинуть" -> controller.leave(player)
             "return", "вернуться" -> controller.returnToOrigin(player)
             "stats", "статы" -> {

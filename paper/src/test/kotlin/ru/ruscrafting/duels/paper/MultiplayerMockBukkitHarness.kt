@@ -21,6 +21,8 @@ import ru.arc.paper.chunk.PaperChunkKey
 import ru.arc.paper.chunk.PaperChunkTicketAddResult
 import ru.arc.paper.chunk.PaperChunkTicketBackend
 import ru.arc.paper.chunk.PaperChunkTicketRegistry
+import ru.arc.paper.menu.PaperDialogRuntime
+import ru.arc.paper.menu.PaperDialogScreen
 import ru.arc.paper.playerstate.PaperPlayerDataPersistence
 import ru.arc.paper.teleport.PaperTeleportExecutor
 import ru.arc.paper.testing.MockBukkitTestRuntime
@@ -58,7 +60,19 @@ internal data class MultiplayerHarness(
     val playerStates: DurablePlayerStateService,
     val runtimeSettings: () -> ArcDuelsRuntimeSettings?,
 ) : AutoCloseable {
+    private val dialogRuntime = lazy { PaperDialogRuntime(plugin) }
+    val dialogOwner by dialogRuntime
+    val dialogs by lazy { DuelDialogFixture(dialogOwner) }
+
+    fun screen(player: Player): PaperDialogScreen = checkNotNull(dialogs.current(player)) { "No dialog for ${player.name}" }
+    fun body(player: Player): String = screen(player).body.joinToString("\n") { it.text.caption() }
+    fun has(player: Player, id: String): Boolean = screen(player).buttons.any { it.id.value == id }
+    fun click(player: Player, vararg actions: String) = actions.forEach { dialogs.click(player, it) }
+
+    fun invitePair(host: Player) = click(host, "players", "player_0", "player_1", "exit", "invite")
+
     override fun close() {
+        if (dialogRuntime.isInitialized()) dialogOwner.close()
         manager.close()
         tasks.close()
         tickets.close()
@@ -165,7 +179,6 @@ internal fun MultiplayerHarness.registerGui(
     duelSessions: DuelSessionManager = mockk(relaxed = true),
     playerDataReady: (Player) -> Boolean = { true },
     clock: Clock = Clock.systemUTC(),
-    backAction: (Player) -> Unit = { },
 ): MultiplayerGuiService =
     MultiplayerGuiService(
         plugin = plugin,
@@ -184,8 +197,11 @@ internal fun MultiplayerHarness.registerGui(
         playerDataReady = playerDataReady,
         clock = clock,
         runtimeSettings = runtimeSettings,
-        backAction = backAction,
-    ).also { plugin.server.pluginManager.registerEvents(it, plugin) }
+        dialogs = dialogOwner,
+    ).also {
+        dialogs // Install the packet recorder before the first screen opens.
+        plugin.server.pluginManager.registerEvents(it, plugin)
+    }
 
 internal fun PlayerMock.click(slot: Int, clickType: ClickType = ClickType.LEFT) =
     PlayerSimulation(this).simulateInventoryClick(openInventory, clickType, slot)

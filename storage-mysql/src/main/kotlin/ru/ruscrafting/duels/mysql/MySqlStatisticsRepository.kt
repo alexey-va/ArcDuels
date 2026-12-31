@@ -29,10 +29,12 @@ import ru.ruscrafting.duels.domain.PlayerStatistics
 import ru.ruscrafting.duels.domain.RatingCalculator
 import ru.ruscrafting.duels.domain.ServerId
 import ru.ruscrafting.duels.domain.StatisticsRepository
+import ru.ruscrafting.duels.domain.canonicalizedFor
 import ru.ruscrafting.duels.domain.validatePlayerName
 import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.ResultSet
+import java.sql.SQLException
 import java.sql.Timestamp
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
@@ -275,68 +277,80 @@ class MySqlStatisticsRepository(
             }
         }
 
-    override fun savePreset(preset: DuelPreset): CompletableFuture<Unit> =
-        runtime.executor.write { connection ->
-            connection.prepareStatement(
-                """
-                INSERT INTO `arcduels_rule_presets`
-                    (`player_id`, `slot`, `mode`, `objective`, `kit_id`, `ranked`, `best_of`, `projectiles`, `consumables`,
-                     `ender_pearls`, `natural_regeneration`, `sudden_death_seconds`, `koth_capture_seconds`,
-                     `boxing_hits_to_win`, `combo_hits_to_win`, `selected_arena_server`, `selected_arena_id`, `updated_at`, `stake_minor`)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    `mode` = VALUES(`mode`), `objective` = VALUES(`objective`), `kit_id` = VALUES(`kit_id`),
-                    `ranked` = VALUES(`ranked`), `best_of` = VALUES(`best_of`), `projectiles` = VALUES(`projectiles`),
-                    `consumables` = VALUES(`consumables`), `ender_pearls` = VALUES(`ender_pearls`),
-                    `natural_regeneration` = VALUES(`natural_regeneration`),
-                    `sudden_death_seconds` = VALUES(`sudden_death_seconds`),
-                    `koth_capture_seconds` = VALUES(`koth_capture_seconds`),
-                    `boxing_hits_to_win` = VALUES(`boxing_hits_to_win`),
-                    `combo_hits_to_win` = VALUES(`combo_hits_to_win`),
-                    `selected_arena_server` = VALUES(`selected_arena_server`),
-                    `selected_arena_id` = VALUES(`selected_arena_id`), `updated_at` = VALUES(`updated_at`),
-                    `stake_minor` = VALUES(`stake_minor`)
-                """.trimIndent(),
-            ).use { statement ->
-                val modifiers = preset.rules.modifiers
-                statement.setBytes(1, UuidBytes.encode(preset.playerId.value))
-                statement.setInt(2, preset.slot)
-                statement.setString(3, preset.rules.mode.name)
-                statement.setString(4, preset.rules.objective.name)
-                statement.setString(5, preset.rules.kitId?.value)
-                statement.setBoolean(6, preset.rules.ranked)
-                statement.setInt(7, preset.rules.bestOf)
-                statement.setBoolean(8, modifiers.projectiles)
-                statement.setBoolean(9, modifiers.consumables)
-                statement.setBoolean(10, modifiers.enderPearls)
-                statement.setBoolean(11, modifiers.naturalRegeneration)
-                statement.setInt(12, modifiers.suddenDeathAfterSeconds)
-                statement.setInt(13, modifiers.kingOfTheHillCaptureSeconds)
-                statement.setInt(14, modifiers.boxingHitsToWin)
-                statement.setInt(15, modifiers.comboHitsToWin)
-                statement.setString(16, preset.arenaSelection?.serverId?.value)
-                statement.setString(17, preset.arenaSelection?.arenaId?.value)
-                statement.setTimestamp(18, Timestamp.from(preset.updatedAt))
-                statement.setLong(19, preset.rules.stakeMinor)
-                // MySQL reports 0 when an idempotent upsert leaves an existing
-                // row unchanged, 1 for insert, and 2 for a changed update.
-                check(statement.executeUpdate() in 0..2) { "Could not save duel rule preset" }
-            }
-            Unit
-        }
-
-    override fun deletePreset(
+    override fun compareAndSet(
         playerId: PlayerId,
         slot: Int,
+        expected: DuelPreset?,
+        replacement: DuelPreset?,
     ): CompletableFuture<Boolean> {
-        require(slot in 1..5) { "Preset slot must be between 1 and 5" }
-        return runtime.executor.write { connection ->
-            connection.prepareStatement(
-                "DELETE FROM `arcduels_rule_presets` WHERE `player_id` = ? AND `slot` = ?",
-            ).use { statement ->
-                statement.setBytes(1, UuidBytes.encode(playerId.value))
-                statement.setInt(2, slot)
-                statement.executeUpdate() == 1
+        val before = expected.canonicalizedFor(playerId, slot)
+        val after = replacement.canonicalizedFor(playerId, slot)
+        return retryMySqlTransaction {
+            runtime.executor.transaction { connection ->
+                // The primary key arbitrates competing creates even without gap locks.
+                if (before == null && after != null) return@transaction connection.writePreset(after, insert = true)
+                val current = connection.prepareStatement(
+                    "SELECT $PRESET_COLUMNS FROM `arcduels_rule_presets` WHERE `player_id` = ? AND `slot` = ? FOR UPDATE",
+                ).use { statement ->
+                    statement.setBytes(1, UuidBytes.encode(playerId.value))
+                    statement.setInt(2, slot)
+                    statement.executeQuery().use { result -> if (result.next()) result.toPreset(playerId) else null }
+                }
+                when {
+                    current != before -> false
+                    current == after -> true
+                    after != null -> connection.writePreset(after, insert = false)
+                    else -> connection.prepareStatement(
+                        "DELETE FROM `arcduels_rule_presets` WHERE `player_id` = ? AND `slot` = ?",
+                    ).use { statement ->
+                        statement.setBytes(1, UuidBytes.encode(playerId.value))
+                        statement.setInt(2, slot)
+                        statement.executeUpdate() == 1
+                    }
+                }
+            }
+        }
+    }
+
+    private fun Connection.writePreset(preset: DuelPreset, insert: Boolean): Boolean {
+        val fields =
+            """
+            `mode` = ?, `objective` = ?, `kit_id` = ?, `ranked` = ?, `best_of` = ?, `projectiles` = ?,
+            `consumables` = ?, `ender_pearls` = ?, `natural_regeneration` = ?, `sudden_death_seconds` = ?,
+            `koth_capture_seconds` = ?, `boxing_hits_to_win` = ?, `combo_hits_to_win` = ?,
+            `selected_arena_server` = ?, `selected_arena_id` = ?, `updated_at` = ?, `stake_minor` = ?
+            """.trimIndent()
+        val sql = if (insert) {
+            "INSERT INTO `arcduels_rule_presets` SET $fields, `player_id` = ?, `slot` = ?"
+        } else {
+            "UPDATE `arcduels_rule_presets` SET $fields WHERE `player_id` = ? AND `slot` = ?"
+        }
+        return prepareStatement(sql).use { statement ->
+            val modifiers = preset.rules.modifiers
+            statement.setString(1, preset.rules.mode.name)
+            statement.setString(2, preset.rules.objective.name)
+            statement.setString(3, preset.rules.kitId?.value)
+            statement.setBoolean(4, preset.rules.ranked)
+            statement.setInt(5, preset.rules.bestOf)
+            statement.setBoolean(6, modifiers.projectiles)
+            statement.setBoolean(7, modifiers.consumables)
+            statement.setBoolean(8, modifiers.enderPearls)
+            statement.setBoolean(9, modifiers.naturalRegeneration)
+            statement.setInt(10, modifiers.suddenDeathAfterSeconds)
+            statement.setInt(11, modifiers.kingOfTheHillCaptureSeconds)
+            statement.setInt(12, modifiers.boxingHitsToWin)
+            statement.setInt(13, modifiers.comboHitsToWin)
+            statement.setString(14, preset.arenaSelection?.serverId?.value)
+            statement.setString(15, preset.arenaSelection?.arenaId?.value)
+            statement.setTimestamp(16, Timestamp.from(preset.updatedAt))
+            statement.setLong(17, preset.rules.stakeMinor)
+            statement.setBytes(18, UuidBytes.encode(preset.playerId.value))
+            statement.setInt(19, preset.slot)
+            try {
+                check(statement.executeUpdate() == 1) { "Could not save duel rule preset" }
+                true
+            } catch (failure: SQLException) {
+                if (insert && failure.errorCode == 1062) false else throw failure
             }
         }
     }

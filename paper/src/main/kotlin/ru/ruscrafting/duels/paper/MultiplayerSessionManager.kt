@@ -42,6 +42,7 @@ import ru.ruscrafting.duels.domain.outcome
 import java.time.Clock
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 
@@ -91,6 +92,7 @@ internal class MultiplayerSessionManager(
         val hitRace: HitRaceTracker = HitRaceTracker(),
         var magicEffectsReset: Boolean = false,
         val nativeRestored: MutableSet<UUID> = mutableSetOf(),
+        val deliveryFailures: MutableSet<UUID> = mutableSetOf(),
     )
 
     private data class RuntimePolicy(
@@ -100,7 +102,7 @@ internal class MultiplayerSessionManager(
 
     private val sessions = ConcurrentHashMap<MatchId, Session>()
     private val byPlayer = ConcurrentHashMap<UUID, MatchId>()
-    private val preparing = ConcurrentHashMap.newKeySet<UUID>()
+    private val preparing = ConcurrentHashMap<UUID, Preparation>()
     private var closed = false
     private val teleportsAuthorized = ScopedTeleportAuthorizer()
     private val kitHealth = KitHealthIsolation(NamespacedKey("arcduels", "multiplayer-kit-health"))
@@ -111,6 +113,45 @@ internal class MultiplayerSessionManager(
 
     init {
         require(countdownSeconds in 0..10) { "Multiplayer countdown must be between 0 and 10 seconds" }
+    }
+
+    /**
+     * A cancelled observer cannot undo a dispatched escrow write. Hold these players
+     * until its outcome is known, then restore a committed local capture before release.
+     * Paper owns registration, cancellation by a participant and the handoff to Session.
+     */
+    private inner class Preparation(
+        val id: MatchId,
+        roster: MultiplayerRoster,
+        private val players: Map<PlayerId, Player>,
+    ) {
+        val reservation = arenas.reserveMultiplayer(roster)
+        val completion = CompletableFuture<MatchId>()
+        var cancelled = false
+
+        init {
+            players.keys.forEach { preparing[it.value] = this }
+        }
+
+        fun current(): Boolean = !closed && !cancelled && !completion.isDone && players.all { (id, player) ->
+            preparing[id.value] === this && player.isOnline && Bukkit.getPlayer(id.value) === player
+        }
+
+        fun finish(failure: Throwable? = null) {
+            players.keys.forEach { preparing.remove(it.value, this) }
+            if (failure != null) {
+                completion.completeExceptionally(failure)
+            } else if (cancelled || !completion.complete(id)) {
+                cancelStartingMatch(id)
+                completion.cancel(false)
+            }
+        }
+
+        fun close() {
+            cancelled = true
+            reservation.thenAccept { it.close() }
+            completion.cancel(false)
+        }
     }
 
     fun start(roster: MultiplayerRoster, onlinePlayers: Map<PlayerId, Player>): CompletableFuture<MatchId> {
@@ -126,52 +167,51 @@ internal class MultiplayerSessionManager(
             "A multiplayer participant is already engaged or awaiting recovery"
         }
         val policy = captureRuntimePolicy()
-        val matchId = MatchId.random()
-        val completion = CompletableFuture<MatchId>()
-        preparing += onlinePlayers.keys.map(PlayerId::value)
-        completion.whenCompleteSync(tasks) { _, _ -> preparing -= onlinePlayers.keys.map(PlayerId::value).toSet() }
-        arenas.reserveMultiplayer(roster).whenCompleteSync(tasks) reserved@ { reservation, reservationFailure ->
+        val start = Preparation(MatchId.random(), roster, onlinePlayers)
+        start.reservation.whenCompleteSync(tasks) reserved@ { reservation, reservationFailure ->
             if (reservationFailure != null || reservation == null) {
-                completion.completeExceptionally(reservationFailure ?: IllegalStateException("Multiplayer arena reservation failed"))
+                start.finish(reservationFailure ?: IllegalStateException("Multiplayer arena reservation failed"))
                 return@reserved
             }
-            val snapshots =
+            if (!start.current()) {
+                reservation.close()
+                return@reserved start.finish(CancellationException("Local group preparation was cancelled"))
+            }
+            val captures = try {
                 if (playerStateMode == PlayerStateMode.DISPOSABLE) {
-                    CompletableFuture.completedFuture<Map<UUID, StoredPlayerSnapshot>>(emptyMap())
+                    CompletableFuture.completedFuture(emptyMap())
                 } else {
-                    playerStates.storeAll(matchId, onlinePlayers.values, inventoryReplaced = true)
+                    playerStates.storeAll(start.id, onlinePlayers.values, inventoryReplaced = true)
                 }
-            snapshots
-                .whenCompleteSync(tasks) escrow@ { snapshots, escrowFailure ->
-                    if (escrowFailure != null || snapshots == null) {
-                        reservation.close()
-                        completion.completeExceptionally(escrowFailure ?: IllegalStateException("Multiplayer escrow failed"))
-                        return@escrow
-                    }
-                    val returnLocations =
-                        if (playerStateMode == PlayerStateMode.DISPOSABLE) {
-                            onlinePlayers.mapValues { (_, player) -> player.location.clone() }.mapKeys { it.key.value }
-                        } else {
-                            emptyMap()
-                        }
-                    runCatching {
-                        createSession(
-                            matchId,
-                            roster,
-                            onlinePlayers,
-                            reservation,
-                            snapshots,
-                            returnLocations = returnLocations,
-                            policy = policy,
-                        )
-                    }.onSuccess {
-                        completion.complete(matchId)
-                    }.onFailure { failure ->
-                        completion.completeExceptionally(failure)
-                    }
+            } catch (failure: Exception) {
+                reservation.close()
+                return@reserved start.finish(failure)
+            }
+            captures.whenCompleteSync(tasks) escrow@ { snapshots, escrowFailure ->
+                if (closed) return@escrow
+                if (escrowFailure != null || snapshots == null) {
+                    reservation.close()
+                    return@escrow start.finish(escrowFailure ?: IllegalStateException("Multiplayer escrow failed"))
                 }
+                if (!start.current()) {
+                    if (snapshots.isEmpty()) reservation.close()
+                    else abortBeforeStart(start.id, reservation, snapshots, onlinePlayers.values)
+                    return@escrow start.finish(CancellationException("Local group preparation was cancelled"))
+                }
+                try {
+                    val returnLocations = if (playerStateMode == PlayerStateMode.DISPOSABLE) {
+                        onlinePlayers.values.associate { it.uniqueId to it.location.clone() }
+                    } else emptyMap()
+                    createSession(start.id, roster, onlinePlayers, reservation, snapshots,
+                        returnLocations = returnLocations, policy = policy)
+                    start.finish()
+                } catch (failure: Exception) {
+                    if (!sessions.containsKey(start.id)) reservation.close()
+                    start.finish(failure)
+                }
+            }
         }
-        return completion
+        return start.completion
     }
 
     fun startNetwork(
@@ -187,55 +227,62 @@ internal class MultiplayerSessionManager(
         require(origins.keys == roster.playerIds) { "Every roster participant must have an origin route" }
         require(onlinePlayers.values.all(Player::isOnline)) { "Every multiplayer participant must remain online" }
         require(onlinePlayers.values.none { isEngaged(it) }) { "A multiplayer participant is already engaged" }
+        check(!sessions.containsKey(matchId) && preparing.values.none { it.id == matchId }) {
+            "Multiplayer match id is already reserved"
+        }
         val policy = captureRuntimePolicy()
-        val completion = CompletableFuture<MatchId>()
-        preparing += onlinePlayers.keys.map(PlayerId::value)
-        completion.whenCompleteSync(tasks) { _, _ -> preparing -= onlinePlayers.keys.map(PlayerId::value).toSet() }
+        val start = Preparation(matchId, roster, onlinePlayers)
         val snapshotOrigins =
             if (playerStateMode == PlayerStateMode.DISPOSABLE) origins.filterValues { it != serverId } else origins
-        val snapshots =
-            if (snapshotOrigins.isEmpty()) {
-                CompletableFuture.completedFuture<Map<PlayerId, ru.ruscrafting.duels.domain.PlayerStateEscrow>>(emptyMap())
-            } else {
-                playerStates.findMatchSnapshots(matchId, snapshotOrigins)
-            }
-        val reservation = arenas.reserveMultiplayer(roster)
-        reservation.thenCombine(snapshots, ::Pair).whenCompleteSync(tasks) prepared@ { prepared, failure ->
+        val snapshots = try {
+            if (snapshotOrigins.isEmpty()) CompletableFuture.completedFuture(emptyMap())
+            else playerStates.findMatchSnapshots(matchId, snapshotOrigins)
+        } catch (failure: Exception) {
+            CompletableFuture.failedFuture(failure)
+        }
+        val ready = start.reservation.thenCombine(snapshots, ::Pair)
+        start.reservation.whenComplete { _, failure -> if (failure != null) ready.completeExceptionally(failure) }
+        ready.whenCompleteSync(tasks) prepared@ { prepared, failure ->
             if (failure != null || prepared == null) {
-                reservation.whenCompleteSync(tasks) { reserved, _ -> reserved?.close() }
-                completion.completeExceptionally(failure ?: IllegalStateException("Network multiplayer preparation failed"))
-                return@prepared
+                start.reservation.thenAccept { it.close() }
+                return@prepared start.finish(failure ?: IllegalStateException("Network multiplayer preparation failed"))
             }
             val (reserved, escrows) = prepared
             val stored = ConcurrentHashMap<UUID, StoredPlayerSnapshot>()
             val baselines = ConcurrentHashMap<UUID, PlayerSnapshot>()
             val returnLocations = ConcurrentHashMap<UUID, Location>()
-            val captures = onlinePlayers.map { (playerId, player) ->
-                val decoded = escrows[playerId]?.let { playerStates.decodeAsync(it, player, forArena = true) }
-                    ?: CompletableFuture.completedFuture(null)
-                decoded.thenCompose { snapshot -> native({ !closed && mayStart() && player.isOnline }) {
-                    if (snapshot != null) stored[playerId.value] = snapshot
-                    if (playerStateMode == PlayerStateMode.PRESERVE) baselines[playerId.value] = PlayerSnapshot.capture(player)
-                    else if (origins[playerId] == serverId) returnLocations[playerId.value] = player.location.clone()
-                    Unit
-                } }
+            val captures = try {
+                check(start.current() && mayStart()) { "Network group preparation was cancelled" }
+                onlinePlayers.map { (playerId, player) ->
+                    val decoded = escrows[playerId]?.let { playerStates.decodeAsync(it, player, forArena = true) }
+                        ?: CompletableFuture.completedFuture(null)
+                    decoded.thenCompose { snapshot -> native({ !closed && !start.cancelled && mayStart() && player.isOnline }) {
+                        if (snapshot != null) stored[playerId.value] = snapshot
+                        if (playerStateMode == PlayerStateMode.PRESERVE) baselines[playerId.value] = PlayerSnapshot.capture(player)
+                        else if (origins[playerId] == serverId) returnLocations[playerId.value] = player.location.clone()
+                        Unit
+                    } }
+                }
+            } catch (captureFailure: Exception) {
+                reserved.close()
+                return@prepared start.finish(captureFailure)
             }
             CompletableFuture.allOf(*captures.toTypedArray()).whenCompleteSync(tasks) { _, nativeFailure ->
                 if (nativeFailure != null) {
                     reserved.close()
-                    completion.completeExceptionally(nativeFailure)
-                } else runCatching {
-                    check(!closed && mayStart()) { "Network group preparation was cancelled" }
+                    start.finish(nativeFailure)
+                } else try {
+                    check(start.current() && mayStart()) { "Network group preparation was cancelled" }
                     createSession(matchId, roster, onlinePlayers, reserved, stored, origins = origins,
                         policy = policy, arenaBaselines = baselines, returnLocations = returnLocations)
-                }.onSuccess { completion.complete(matchId) }.onFailure { startFailure ->
-                    reserved.close()
-                    completion.completeExceptionally(startFailure)
+                    start.finish()
+                } catch (startFailure: Exception) {
+                    if (!sessions.containsKey(matchId)) reserved.close()
+                    start.finish(startFailure)
                 }
             }
         }
-
-        return completion
+        return start.completion
     }
 
     internal fun cancelStartingMatch(matchId: MatchId): Boolean {
@@ -281,7 +328,7 @@ internal class MultiplayerSessionManager(
             .onFailure { Bukkit.getLogger().warning("Could not reset ARC StaffSpells state: ${it.message}") }
     }
 
-    fun isEngaged(player: Player): Boolean = byPlayer.containsKey(player.uniqueId) || player.uniqueId in preparing
+    fun isEngaged(player: Player): Boolean = byPlayer.containsKey(player.uniqueId) || preparing.containsKey(player.uniqueId)
 
     fun isLocked(player: Player): Boolean = isEngaged(player)
 
@@ -370,6 +417,25 @@ internal class MultiplayerSessionManager(
         }.getOrDefault(false)
     }
 
+    /** A disappearing audience must not interrupt a match transition or another recipient. */
+    private inline fun present(
+        session: Session,
+        recipients: Collection<Player> = participants(session),
+        effect: (Player) -> Unit,
+    ) {
+        for (player in recipients) {
+            try {
+                effect(player)
+            } catch (failure: RuntimeException) {
+                if (failure is CancellationException) throw failure
+                if (session.deliveryFailures.add(player.uniqueId)) {
+                    DuelLog.warn("multiplayer-presentation-failed", session.match.id, player,
+                        "error_type={}", failure.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
     fun eliminate(player: Player, reason: MatchEndReason = MatchEndReason.ELIMINATION) {
         val session = byPlayer[player.uniqueId]?.let(sessions::get) ?: return
         if (session.match.state != MultiplayerMatchState.ACTIVE) return
@@ -380,27 +446,30 @@ internal class MultiplayerSessionManager(
         }
         session.match = session.match.eliminate(playerId, clock.instant(), reason)
         player.gameMode = GameMode.SPECTATOR
-        audience.showTitle(
-            player,
-            Title.title(
-                locales.component(player, "multiplayer.eliminated.title"),
-                locales.component(player, "multiplayer.eliminated.subtitle"),
-            ),
-        )
-        if (reason == MatchEndReason.FORFEIT) {
-            audience.sendMessage(
+        present(session, listOf(player)) {
+            audience.showTitle(
                 player,
-                locales.notice(
-                    player,
-                    "multiplayer.forfeit-result",
-                    LocaleService.component("mode", multiplayerModeComponent(player, session.match.roster)),
+                Title.title(
+                    locales.component(player, "multiplayer.eliminated.title"),
+                    locales.component(player, "multiplayer.eliminated.subtitle"),
                 ),
             )
+            if (reason == MatchEndReason.FORFEIT) {
+                audience.sendMessage(
+                    player,
+                    locales.notice(
+                        player,
+                        "multiplayer.forfeit-result",
+                        LocaleService.component("mode", multiplayerModeComponent(player, session.match.roster)),
+                    ),
+                )
+            }
         }
         if (session.match.state == MultiplayerMatchState.COMPLETING) complete(session)
     }
 
     fun handleForfeit(player: Player): Boolean {
+        preparing[player.uniqueId]?.let { it.cancelled = true; return true }
         val session = byPlayer[player.uniqueId]?.let(sessions::get) ?: return false
         when (session.match.state) {
             MultiplayerMatchState.ACTIVE -> {
@@ -409,7 +478,7 @@ internal class MultiplayerSessionManager(
             }
             MultiplayerMatchState.RESERVED, MultiplayerMatchState.COUNTDOWN -> {
                 session.match = session.match.cancel(clock.instant(), MatchEndReason.ADMIN_CANCEL)
-                participants(session).filterNot { it.uniqueId == player.uniqueId }.forEach {
+                present(session, participants(session).filterNot { it.uniqueId == player.uniqueId }) {
                     audience.sendMessage(it, locales.notice(it, "multiplayer.cancelled"))
                 }
                 finishRestore(session)
@@ -420,6 +489,7 @@ internal class MultiplayerSessionManager(
     }
 
     fun handleQuit(player: Player) {
+        preparing[player.uniqueId]?.let { it.cancelled = true; return }
         val match = matchFor(player) ?: return
         val session = byPlayer[player.uniqueId]?.let(sessions::get) ?: return
         val disposable = session.playerStateMode == PlayerStateMode.DISPOSABLE
@@ -433,7 +503,7 @@ internal class MultiplayerSessionManager(
             byPlayer.remove(player.uniqueId, match.id)
         } else if (match.state in setOf(MultiplayerMatchState.RESERVED, MultiplayerMatchState.COUNTDOWN)) {
             session.match = session.match.cancel(clock.instant(), MatchEndReason.ADMIN_CANCEL)
-            participants(session).filterNot { it.uniqueId == player.uniqueId }.forEach {
+            present(session, participants(session).filterNot { it.uniqueId == player.uniqueId }) {
                 audience.sendMessage(it, locales.notice(it, "multiplayer.player-left"))
             }
             finishRestore(session)
@@ -447,6 +517,7 @@ internal class MultiplayerSessionManager(
 
     override fun close() {
         closed = true
+        preparing.values.toSet().forEach { it.close() }
         preparing.clear()
         var remainingNativePlayers = 2
         sessions.values.toList().forEach { session ->
@@ -501,15 +572,16 @@ internal class MultiplayerSessionManager(
                     finishDelayTicks = policy.finishDelayTicks,
                     arenaQuests = captureArenaQuestSession(roster.playerIds.mapTo(linkedSetOf()) { it.value }),
                 )
-            session = created
             check(sessions.putIfAbsent(matchId, created) == null) { "Multiplayer match id collision" }
+            session = created
             check(roster.playerIds.none { byPlayer.putIfAbsent(it.value, matchId) != null }) { "A participant became engaged" }
             if (roster.participants.any { kits.get(it.kitId).magic }) {
                 resetMagicDuelPlayers(roster.playerIds.map { it.value })
             }
             val arrivals = onlinePlayers.map { (playerId, player) ->
                 val destination = requireNotNull(reservation.spawns[playerId])
-                native({ !closed && sessions[matchId] === created && player.isOnline }) {
+                native({ !closed && sessions[matchId] === created && created.match.state == MultiplayerMatchState.RESERVED &&
+                    player.isOnline && Bukkit.getPlayer(playerId.value) === player }) {
                     check(arenas.get(reservation.arenaId).multiplayerNavigation.isSafe(destination)) {
                         "Multiplayer spawn is no longer loaded and safe"
                     }
@@ -528,6 +600,7 @@ internal class MultiplayerSessionManager(
                 }
                 if (failure != null) {
                     val cause = failure.multiplayerRootCause()
+                    activeSession.match = activeSession.match.cancel(clock.instant(), MatchEndReason.ADMIN_CANCEL)
                     DuelLog.warn(
                         "multiplayer-arrival-failed",
                         activeSession.match.id,
@@ -535,7 +608,7 @@ internal class MultiplayerSessionManager(
                         cause.javaClass.simpleName,
                         cause.message,
                     )
-                    participants(activeSession).forEach { player ->
+                    present(activeSession) { player ->
                         audience.sendMessage(player, locales.notice(player, "multiplayer.start-failed"))
                     }
                     finishRestore(activeSession)
@@ -560,12 +633,12 @@ internal class MultiplayerSessionManager(
         if (seconds <= 0) {
             session.match = session.match.activate(clock.instant())
             startObjectiveLoop(session)
-            participants(session).forEach { player ->
+            present(session) { player ->
                 audience.showTitle(player, Title.title(locales.component(player, "multiplayer.start.title"), Component.empty()))
             }
             return
         }
-        participants(session).forEach { player ->
+        present(session) { player ->
             audience.showTitle(
                 player,
                 Title.title(
@@ -634,7 +707,7 @@ internal class MultiplayerSessionManager(
                 teamTicks[requireNotNull(roster.participant(holder).team)] += ticks
             }
         }
-        roster.playerIds.mapNotNull { Bukkit.getPlayer(it.value)?.takeIf(Player::isOnline) }.forEach { player ->
+        present(session) { player ->
             val id = PlayerId(player.uniqueId)
             val ticks = if (teamTicks == null) progress[id] ?: 0L else teamTicks[requireNotNull(roster.participant(id).team)]
             audience.sendActionBar(player, locales.component(
@@ -655,7 +728,7 @@ internal class MultiplayerSessionManager(
             DuelObjectiveType.COMBO -> match.roster.rules.modifiers.comboHitsToWin
             else -> return
         }
-        match.roster.playerIds.mapNotNull { Bukkit.getPlayer(it.value)?.takeIf(Player::isOnline) }.forEach { player ->
+        present(session) { player ->
             val own = progress[representative(match, PlayerId(player.uniqueId))] ?: 0L
             audience.sendActionBar(player, locales.component(
                 player,
@@ -709,7 +782,14 @@ internal class MultiplayerSessionManager(
             session.arenaQuests?.freeze(groups)
             session.arenaQuestFrozen = true
         }
-        results.record(session.match.outcome()).whenCompleteSync(tasks) { _, failure ->
+        val outcome = session.match.outcome()
+        val write = try {
+            results.record(outcome)
+        } catch (failure: RuntimeException) {
+            if (failure is CancellationException) throw failure
+            CompletableFuture.failedFuture(failure)
+        }
+        write.whenCompleteSync(tasks) { _, failure ->
             if (sessions[session.match.id] !== session || session.match.state != MultiplayerMatchState.COMPLETING) {
                 return@whenCompleteSync
             }
@@ -722,14 +802,14 @@ internal class MultiplayerSessionManager(
                     cause.javaClass.simpleName,
                     cause.message,
                 )
-                participants(session).forEach { audience.sendMessage(it, locales.notice(it, "multiplayer.result-pending")) }
+                present(session) { audience.sendMessage(it, locales.notice(it, "multiplayer.result-pending")) }
                 tasks.runLater(40L) { complete(session) }
                 return@whenCompleteSync
             }
             session.match = session.match.markPersisted()
             session.arenaQuests?.publish(session.match.id.value.toString(), session.match.endReason,
                 requireNotNull(session.match.completedAt))
-            participants(session).forEach { player ->
+            present(session) { player ->
                 val won = PlayerId(player.uniqueId) in session.match.winners
                 audience.sendMessage(
                     player,
@@ -776,10 +856,9 @@ internal class MultiplayerSessionManager(
             if (sessions[session.match.id] !== session) return@whenCompleteSync
             if (failure == null) {
                 releaseSession(session)
-                presentLocalResultTitles(session)
             } else {
                 session.restoreInFlight = false
-                players.filter(Player::isOnline).forEach { player ->
+                present(session, players.filter(Player::isOnline)) { player ->
                     audience.sendMessage(player, locales.notice(player, "session.ack-retry"))
                 }
                 DuelLog.warn(
@@ -873,24 +952,18 @@ internal class MultiplayerSessionManager(
         }
     }
 
-    private fun shutdownRestore(session: Session) {
-        if (!session.magicEffectsReset && session.match.roster.participants.any { kits.get(it.kitId).magic }) {
-            session.magicEffectsReset = true
-            resetMagicDuelPlayers(session.match.roster.playerIds.map { it.value })
-        }
-        participants(session).forEach { player -> restoreDeparting(player, session.snapshots[player.uniqueId]) }
-        releaseSession(session)
-    }
-
     private fun releaseSession(session: Session) {
         if (!sessions.remove(session.match.id, session)) return
         session.objectiveTask?.cancel()
-        session.match.roster.playerIds.forEach { byPlayer.remove(it.value, session.match.id) }
+        // A disconnected player may already be back in another session by the time the result arrives.
+        val released = session.match.roster.playerIds.filter { byPlayer.remove(it.value, session.match.id) }
         session.leases.forEach { runCatching { it.close() } }
         runCatching { session.reservation.close() }
-        if (!closed) session.origins?.forEach { (playerId, destination) ->
+        if (closed) return
+        released.forEach { playerId ->
+            val destination = session.origins?.get(playerId) ?: return@forEach
             if (destination != serverId) {
-                Bukkit.getPlayer(playerId.value)?.takeIf(Player::isOnline)?.let { player ->
+                Bukkit.getPlayer(playerId.value)?.takeIf { it.isOnline && !isEngaged(it) }?.let { player ->
                     runCatching { networkReturn(player, destination) }
                         .onFailure { failure ->
                             DuelLog.warn(
@@ -906,15 +979,18 @@ internal class MultiplayerSessionManager(
                 }
             }
         }
+        presentLocalResultTitles(session, released)
     }
 
-    private fun presentLocalResultTitles(session: Session) {
+    private fun presentLocalResultTitles(session: Session, released: List<PlayerId>) {
         if (session.match.state != MultiplayerMatchState.COMPLETED) return
-        session.match.roster.playerIds.forEach { playerId ->
+        val local = released.mapNotNull { playerId ->
             val origin = session.origins?.get(playerId)
-            if (origin != null && origin != serverId) return@forEach
-            val player = Bukkit.getPlayer(playerId.value)?.takeIf(Player::isOnline) ?: return@forEach
-            val won = playerId in session.match.winners
+            if (origin != null && origin != serverId) return@mapNotNull null
+            Bukkit.getPlayer(playerId.value)?.takeIf { it.isOnline && !isEngaged(it) }
+        }
+        present(session, local) { player ->
+            val won = PlayerId(player.uniqueId) in session.match.winners
             audience.showTitle(
                 player,
                 Title.title(
@@ -939,6 +1015,9 @@ internal class MultiplayerSessionManager(
         returnLocations: Map<UUID, Location> = emptyMap(),
     ) {
         players.forEach { player ->
+            // A replacement connection must wait for player-data readiness on its own
+            // join recovery path. Never acknowledge a snapshot via the retired Player.
+            if (!player.isOnline || Bukkit.getPlayer(player.uniqueId) !== player) return@forEach
             if (playerStateMode == PlayerStateMode.DISPOSABLE) {
                 runCatching {
                     kitHealth.clear(player)

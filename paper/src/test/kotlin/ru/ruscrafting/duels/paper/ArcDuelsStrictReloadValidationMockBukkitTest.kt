@@ -3,7 +3,6 @@ package ru.ruscrafting.duels.paper
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
@@ -107,12 +106,6 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
                     InvalidScalar("arenas") { set("arenas", false) },
                     InvalidScalar("arenas.example") { set("arenas.example", false) },
                     InvalidScalar("kits") { set("kits", false) },
-                    InvalidScalar("gui.items") { set("gui.items", false) },
-                    InvalidScalar("gui.items.background") { set("gui.items.background", false) },
-                    InvalidScalar("gui.items.background.material") { set("gui.items.background.material", 7) },
-                    InvalidScalar("gui.items.background.custom-model-data") {
-                        set("gui.items.background.custom-model-data", "17")
-                    },
                     InvalidScalar("server-display-names.spawn") { set("server-display-names.spawn", 7) },
                 )
 
@@ -122,14 +115,15 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
             val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
             dialogs.click(player, "kits")
-            player.openInventory.topInventory.getItem(0)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+            dialogs.screen.id shouldBe "duels.kits"
+            assertArtwork(dialogs.screen)
         }
     }
 
     "loadouts kits scalar rejects the candidate and keeps the last-good kit catalog" {
         withStrictReloadPlugin { paper, plugin ->
             val loadouts = File(plugin.dataFolder, "loadouts.yml")
-            editStrictYaml(loadouts) { set("kits.archer.icon", "BLAZE_ROD") }
+            editStrictYaml(loadouts) { set("kits.archer.items.8", "BLAZE_ROD 17") }
             installKnownGoodGeneration(plugin)
             val lastGood = loadouts.readText()
             editStrictYaml(loadouts) { set("kits", false) }
@@ -140,7 +134,7 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
             val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel") shouldBe true
             dialogs.click(player, "kits")
-            player.openInventory.topInventory.getItem(10)?.type shouldBe Material.BLAZE_ROD
+            dialogs.screen.buttons.first().tooltip.caption().contains("×17") shouldBe true
             loadouts.writeText(lastGood)
         }
     }
@@ -227,7 +221,7 @@ class ArcDuelsStrictReloadValidationMockBukkitTest : StringSpec({
                 set("locale.use-client-locale", false)
             }
             editStrictYaml(File(plugin.dataFolder, "lang/en.yml")) {
-                set("menu.common.page", "<gray><page>/<pages></gray>")
+                set("dialog.page", "<gray><page>/<pages></gray>")
                 set("dialog.main.queue", "<gray><active>/<waiting></gray>")
             }
 
@@ -276,7 +270,6 @@ private fun installKnownGoodGeneration(plugin: ArcDuelsPlugin) {
         set("countdown-seconds", 1)
         set("locale.default", "en")
         set("locale.use-client-locale", false)
-        set("gui.items.background.material", "BLUE_STAINED_GLASS_PANE")
     }
     plugin.reloadConfiguration().getOrThrow().generation shouldBe 2L
 }
@@ -310,7 +303,7 @@ private fun assertLastGoodRetained(
         plugin.config.getBoolean("locale.use-client-locale") shouldBe false
         plugin.config.isConfigurationSection("arenas") shouldBe true
         plugin.config.isConfigurationSection("arenas.example") shouldBe true
-        plugin.config.isConfigurationSection("gui.items") shouldBe true
+        plugin.config.isConfigurationSection("gui") shouldBe true
         plugin.config.get("kits") shouldBe null
         plugin.isEnabled shouldBe true
     }

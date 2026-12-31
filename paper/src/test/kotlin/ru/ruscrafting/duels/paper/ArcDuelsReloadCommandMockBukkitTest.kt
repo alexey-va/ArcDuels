@@ -4,7 +4,6 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
-import org.bukkit.event.inventory.ClickType
 import org.bukkit.configuration.file.YamlConfiguration
 import org.mockbukkit.mockbukkit.entity.PlayerMock
 import ru.arc.paper.testing.MockBukkitTestRuntime
@@ -60,11 +59,12 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
             dialogs.click(admin, "admin")
             admin.drainPlainMessages()
             admin.isOp = false
-            admin.simulateInventoryClick(admin.openInventory, ClickType.LEFT, 33)
+            dialogs.click(admin, "reload")
 
             val denied = admin.drainPlainMessages()
             denied.size shouldBe 1
             denied.single().contains("arcduels.admin") shouldBe true
+            dialogs.current(admin) shouldBe null
             plugin.currentConfigGeneration() shouldBe 1L
         }
     }
@@ -73,21 +73,34 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
         withReloadCommandPlugin { paper, plugin ->
             val admin = paper.addReadyDuelsPlayer(plugin, "ReloadMenuAdmin")
             admin.isOp = true
-            val closedType = admin.openInventory.type
+            val dialogs = DuelDialogFixture(plugin)
             admin.performCommand("duel admin") shouldBe true
-            val original = admin.openInventory.topInventory
-            admin.simulateInventoryClick(admin.openInventory, ClickType.LEFT, 33)
+            val original = dialogs.key("reload")
+            dialogs.click(admin, "reload")
+            dialogs.screen.buttons.isEmpty() shouldBe true
 
             paper.awaitDuelsAdminIdle(plugin)
             plugin.currentConfigGeneration() shouldBe 2L
-            (admin.openInventory.topInventory === original) shouldBe false
-            (admin.openInventory.topInventory.getItem(33) != null) shouldBe true
+            dialogs.current(admin)?.id shouldBe "duels.admin"
+            dialogs.registered("reload") shouldBe true
+            (dialogs.key("reload") == original) shouldBe false
 
-            admin.simulateInventoryClick(admin.openInventory, ClickType.LEFT, 33)
-            admin.closeInventory()
+            dialogs.click(admin, "reload")
+            dialogs.click(admin, "exit")
+            val dismissed = dialogs.shows
             paper.awaitDuelsAdminIdle(plugin)
             plugin.currentConfigGeneration() shouldBe 3L
-            admin.openInventory.type shouldBe closedType
+            dialogs.current(admin) shouldBe null
+            dialogs.shows shouldBe dismissed
+
+            admin.performCommand("duel") shouldBe true
+            dialogs.click(admin, "admin")
+            dialogs.click(admin, "reload")
+            dialogs.click(admin, "exit")
+            dialogs.click(admin, "help")
+            paper.awaitDuelsAdminIdle(plugin)
+            plugin.currentConfigGeneration() shouldBe 4L
+            dialogs.current(admin)?.id shouldBe "duels.help"
         }
     }
 
@@ -123,8 +136,10 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
                 player.performCommand("duel admin qa server") shouldBe true
                 player.drainPlainMessages().single().startsWith("ARCDUELS_QA kind=server") shouldBe op
             }
+            val dialogs = DuelDialogFixture(plugin)
             player.performCommand("duel admin") shouldBe true
-            (player.openInventory.topInventory.getItem(13) != null) shouldBe true
+            dialogs.screen.id shouldBe "duels.admin"
+            dialogs.screen.body.single().text.caption().contains("Арена") shouldBe true
         }
     }
 
@@ -155,15 +170,11 @@ class ArcDuelsReloadCommandMockBukkitTest : StringSpec({
             debug.contains("server=duels-1") shouldBe true
             debug.contains("duels-next") shouldBe false
 
+            val dialogs = DuelDialogFixture(plugin)
             admin.performCommand("duel admin") shouldBe true
-            val statusLore =
-                requireNotNull(admin.openInventory.topInventory.getItem(13))
-                    .itemMeta
-                    .lore()
-                    .orEmpty()
-                    .joinToString("\n") { PlainTextComponentSerializer.plainText().serialize(it) }
-            statusLore.contains("Startup node") shouldBe true
-            statusLore.contains("Candidate node") shouldBe false
+            val card = dialogs.screen.body.single().text.caption()
+            card.contains("Startup node") shouldBe true
+            card.contains("Candidate node") shouldBe false
         }
     }
 

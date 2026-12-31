@@ -9,6 +9,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
 class ChallengeRegistryTest : StringSpec({
     val first = PlayerId(UUID.fromString("00000000-0000-0000-0000-000000000001"))
@@ -104,6 +105,94 @@ class ChallengeRegistryTest : StringSpec({
         registry.pendingFor(first) shouldBe emptyList()
         registry.hasIncomingChallenge(second) shouldBe false
         registry.create(first, second, DuelRules(DuelMode.OWN_INVENTORY)).status shouldBe ChallengeStatus.PENDING
+    }
+
+    "racing local accept and cancel commit one decision and release exactly their pair" {
+        val registry = ChallengeRegistry(clock)
+        val offer = registry.create(first, second, DuelRules(DuelMode.OWN_INVENTORY))
+        val signal = CompletableFuture<Unit>()
+        fun decide(actor: PlayerId, status: ChallengeStatus) = signal.thenApplyAsync {
+            try {
+                registry.resolve(offer.id, actor, status)
+            } catch (_: IllegalArgumentException) {
+                null // The other actor already resolved the offer.
+            }
+        }
+        val responses = listOf(decide(first, ChallengeStatus.CANCELLED), decide(second, ChallengeStatus.ACCEPTED))
+        signal.complete(Unit)
+        responses.mapNotNull { it.join() }.single() shouldBe registry.find(offer.id)
+        registry.create(second, first, offer.rules).status shouldBe ChallengeStatus.PENDING
+    }
+
+    "the first remote acceptance must arrive before expiry even without a prior lookup or offer" {
+        val deadline = clock.instant()
+        val offer = DuelChallenge.create(first, second, DuelRules(DuelMode.OWN_INVENTORY), deadline.minusSeconds(45), Duration.ofSeconds(45))
+        val accepted = offer.resolve(ChallengeStatus.ACCEPTED, deadline.minusNanos(1))
+        val host = ChallengeRegistry(clock)
+        host.registerResolution(accepted).status shouldBe ChallengeStatus.EXPIRED
+        host.register(offer).status shouldBe ChallengeStatus.EXPIRED
+
+        var instant = deadline.minusNanos(1)
+        val mutableClock = object : Clock() {
+            override fun getZone(): ZoneId = ZoneOffset.UTC
+            override fun withZone(zone: ZoneId): Clock = this
+            override fun instant(): Instant = instant
+        }
+        val origin = ChallengeRegistry(mutableClock)
+        origin.register(offer)
+        val onTime = ChallengeRegistry(mutableClock)
+        onTime.registerResolution(accepted) shouldBe accepted
+        instant = deadline
+        origin.registerResolution(accepted).status shouldBe ChallengeStatus.EXPIRED
+        origin.pendingFor(first) shouldBe emptyList()
+        onTime.registerResolution(accepted) shouldBe accepted
+    }
+
+    "only a timely network decision can replace passive expiry within the original transfer window" {
+        val deadline = clock.instant()
+        val acceptedAt = deadline.minusMillis(1)
+        val offer = DuelChallenge.create(first, second, DuelRules(DuelMode.OWN_INVENTORY), deadline.minusSeconds(45), Duration.ofSeconds(45))
+        val accepted = offer.resolve(ChallengeStatus.ACCEPTED, acceptedAt)
+        val timeout = Duration.ofSeconds(30)
+        val registry = ChallengeRegistry(clock)
+        registry.register(offer).status shouldBe ChallengeStatus.EXPIRED
+        registry.registerNetworkAcceptance(accepted, deadline, timeout) shouldBe false
+        registry.registerNetworkAcceptance(accepted, offer.createdAt.minusNanos(1), timeout) shouldBe false
+        registry.registerNetworkAcceptance(accepted.copy(rules = offer.rules.copy(bestOf = 3)), acceptedAt, timeout) shouldBe false
+        registry.registerNetworkAcceptance(accepted, acceptedAt, timeout) shouldBe true
+        registry.registerNetworkAcceptance(accepted, acceptedAt.minusMillis(1), timeout) shouldBe false
+        registry.find(offer.id) shouldBe accepted
+
+        val tooLate = ChallengeRegistry(Clock.fixed(acceptedAt.plus(timeout), ZoneOffset.UTC))
+        tooLate.registerNetworkAcceptance(accepted, acceptedAt, timeout) shouldBe false
+        tooLate.find(offer.id) shouldBe null
+        val future = ChallengeRegistry(Clock.fixed(acceptedAt.minusMillis(1), ZoneOffset.UTC))
+        future.registerNetworkAcceptance(accepted, acceptedAt, timeout) shouldBe false
+    }
+
+    "a delayed acceptance cannot override a cancellation or take a player from a newer invitation" {
+        val offer = DuelChallenge.create(first, second, DuelRules(DuelMode.OWN_INVENTORY), clock.instant().minusSeconds(1), Duration.ofSeconds(1))
+        val acceptedAt = offer.expiresAt.minusMillis(1)
+        val accepted = offer.resolve(ChallengeStatus.ACCEPTED, acceptedAt)
+        val timeout = Duration.ofSeconds(30)
+        val cancelled = ChallengeRegistry(Clock.fixed(acceptedAt, ZoneOffset.UTC))
+        cancelled.register(offer)
+        cancelled.resolve(offer.id, first, ChallengeStatus.CANCELLED)
+        cancelled.registerNetworkAcceptance(accepted, acceptedAt, timeout) shouldBe false
+        cancelled.find(offer.id)?.status shouldBe ChallengeStatus.CANCELLED
+
+        val lateCancel = ChallengeRegistry(clock)
+        lateCancel.register(offer).status shouldBe ChallengeStatus.EXPIRED
+        lateCancel.registerResolution(offer.copy(status = ChallengeStatus.CANCELLED))
+        lateCancel.registerNetworkAcceptance(accepted, acceptedAt, timeout) shouldBe false
+        lateCancel.find(offer.id)?.status shouldBe ChallengeStatus.CANCELLED
+
+        val busy = ChallengeRegistry(clock)
+        busy.register(offer)
+        val newer = busy.create(second, PlayerId(UUID.randomUUID()), offer.rules)
+        busy.registerNetworkAcceptance(accepted, acceptedAt, timeout) shouldBe false
+        busy.pendingFor(second) shouldBe listOf(newer)
+        busy.find(offer.id)?.status shouldBe ChallengeStatus.EXPIRED
     }
 
     "network resolution cannot replace the arena selected in the offer" {

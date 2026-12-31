@@ -2,21 +2,23 @@ package ru.ruscrafting.duels.domain
 
 import java.time.Clock
 import java.time.Duration
-import java.util.concurrent.ConcurrentHashMap
+import java.time.Instant
 
+/**
+ * One lock protects the offer, both player claims and the terminal history.
+ * Player lookups only touch their own offer. No callback or I/O runs under this lock.
+ */
 class ChallengeRegistry(
     private val clock: Clock,
     ttl: Duration = Duration.ofSeconds(45),
 ) {
     private val lock = Any()
     private var ttlForNewChallenges = DuelChallenge.validateTtl(ttl)
-    private val challenges = ConcurrentHashMap<ChallengeId, DuelChallenge>()
-    private val pendingByPlayer = ConcurrentHashMap<PlayerId, ChallengeId>()
+    private val pending = mutableMapOf<ChallengeId, DuelChallenge>()
+    private val pendingByPlayer = mutableMapOf<PlayerId, ChallengeId>()
+    private val terminal = linkedMapOf<ChallengeId, DuelChallenge>()
 
-    /**
-     * Atomically changes the expiry used by challenges created after this call.
-     * Existing challenges keep the deadline captured in their [DuelChallenge.expiresAt].
-     */
+    /** Existing offers keep the deadline captured at creation. */
     fun updateTtl(ttl: Duration) {
         val validatedTtl = DuelChallenge.validateTtl(ttl)
         synchronized(lock) {
@@ -24,12 +26,12 @@ class ChallengeRegistry(
         }
     }
 
-    /** Number of currently pending challenges after applying due expirations. */
     val pendingCount: Int
         get() =
             synchronized(lock) {
-                expirePending()
-                challenges.values.count { it.status == ChallengeStatus.PENDING }
+                val now = clock.instant()
+                pending.values.filter { !now.isBefore(it.expiresAt) }.forEach { expire(it, now) }
+                pending.size
             }
 
     fun create(
@@ -39,75 +41,78 @@ class ChallengeRegistry(
         arenaSelection: ArenaSelection? = null,
     ): DuelChallenge =
         synchronized(lock) {
-            expirePending()
-            check(pendingByPlayer[challenger] == null) { "The challenger already has a pending challenge" }
-            check(pendingByPlayer[target] == null) { "The target already has a pending challenge" }
-            DuelChallenge.create(challenger, target, rules, clock.instant(), ttlForNewChallenges, arenaSelection).also { challenge ->
-                challenges[challenge.id] = challenge
-                claimPendingPlayers(challenge)
+            val now = clock.instant()
+            claim(DuelChallenge.create(challenger, target, rules, now, ttlForNewChallenges, arenaSelection), now)
+        }
+
+    /** Reordered offers cannot reopen a resolved challenge or replace its terms. */
+    fun register(challenge: DuelChallenge): DuelChallenge =
+        synchronized(lock) {
+            val now = clock.instant()
+            val existing = findAt(challenge.id, now)
+            if (existing != null) {
+                require(existing.hasSameOffer(challenge)) { "Challenge id is already registered with different data" }
+                require(existing.status == challenge.status || challenge.status == ChallengeStatus.PENDING) {
+                    "Challenge id is already registered with a different resolution"
+                }
+                return@synchronized existing
+            }
+            when {
+                challenge.status != ChallengeStatus.PENDING -> registerTerminal(challenge, now)
+                !now.isBefore(challenge.expiresAt) -> expire(challenge, now)
+                else -> claim(challenge, now)
             }
         }
 
     /**
-     * Imports a challenge received from another server.
-     *
-     * Re-delivery of the exact same challenge is intentionally idempotent. A
-     * conflicting payload with the same id, or a second pending challenge for
-     * the same pair, is rejected instead of silently replacing local state.
+     * Without an authenticated decision time, delivery must precede the offer deadline.
+     * For time-stamped acceptances the controller uses [registerNetworkAcceptance].
      */
-    fun register(challenge: DuelChallenge): DuelChallenge =
-        synchronized(lock) {
-            expirePending()
-            val existing = challenges[challenge.id]
-            if (existing != null) {
-                require(existing.hasSameOffer(challenge)) { "Challenge id is already registered with different data" }
-                require(
-                    existing.status == challenge.status ||
-                        (existing.status != ChallengeStatus.PENDING && challenge.status == ChallengeStatus.PENDING),
-                ) { "Challenge id is already registered with a different resolution" }
-                return@synchronized existing
-            }
-            val registered =
-                if (challenge.status == ChallengeStatus.PENDING && !clock.instant().isBefore(challenge.expiresAt)) {
-                    challenge.resolve(ChallengeStatus.EXPIRED, clock.instant())
-                } else {
-                    challenge
-                }
-            if (registered.status == ChallengeStatus.PENDING) {
-                check(pendingByPlayer[registered.challenger] == null) { "The challenger already has a pending challenge" }
-                check(pendingByPlayer[registered.target] == null) { "The target already has a pending challenge" }
-                claimPendingPlayers(registered)
-            }
-            challenges[registered.id] = registered
-            pruneTerminalChallenges()
-            registered
-        }
-
-    /** Applies an authenticated terminal state received from another server. */
     fun registerResolution(challenge: DuelChallenge): DuelChallenge =
         synchronized(lock) {
             require(challenge.status != ChallengeStatus.PENDING) { "A network resolution must be terminal" }
-            val existing = challenges[challenge.id]
+            val existing = pending[challenge.id] ?: terminal[challenge.id]
             if (existing != null) {
-                require(existing.challenger == challenge.challenger && existing.target == challenge.target) {
-                    "Challenge participants do not match the registered challenge"
-                }
-                require(
-                    existing.rules == challenge.rules &&
-                        existing.arenaSelection == challenge.arenaSelection &&
-                        existing.createdAt == challenge.createdAt &&
-                        existing.expiresAt == challenge.expiresAt,
-                ) {
-                    "Challenge resolution does not match the registered challenge"
-                }
-                require(existing.status == ChallengeStatus.PENDING || existing == challenge) {
-                    "Challenge already has a different terminal resolution"
+                require(existing.hasSameOffer(challenge)) { "Challenge resolution does not match the registered challenge" }
+                if (existing.status == ChallengeStatus.EXPIRED &&
+                    (challenge.status == ChallengeStatus.CANCELLED || challenge.status == ChallengeStatus.DENIED)
+                ) return@synchronized finish(challenge)
+                if (existing.status != ChallengeStatus.PENDING) {
+                    require(existing == challenge || existing.status == ChallengeStatus.EXPIRED) {
+                        "Challenge already has a different terminal resolution"
+                    }
+                    return@synchronized existing
                 }
             }
-            challenges[challenge.id] = challenge
-            releasePendingPlayers(challenge)
-            pruneTerminalChallenges()
-            challenge
+            registerTerminal(challenge, clock.instant())
+        }
+
+    /**
+     * An authenticated acceptance may reach the arena after its offer expired. Only a
+     * timely decision still within the transfer window can supersede passive expiry.
+     * The same challenge may acquire the route only once, regardless of message id.
+     */
+    fun registerNetworkAcceptance(
+        challenge: DuelChallenge,
+        acceptedAt: Instant,
+        transferTimeout: Duration,
+    ): Boolean =
+        synchronized(lock) {
+            val now = clock.instant()
+            if (challenge.status != ChallengeStatus.ACCEPTED ||
+                acceptedAt < challenge.createdAt || acceptedAt >= challenge.expiresAt ||
+                acceptedAt > now || Duration.between(acceptedAt, now) >= transferTimeout
+            ) return@synchronized false
+
+            val existing = pending[challenge.id] ?: terminal[challenge.id]
+            if (existing != null && (!existing.hasSameOffer(challenge) ||
+                    (existing.status != ChallengeStatus.PENDING && existing.status != ChallengeStatus.EXPIRED))
+            ) return@synchronized false
+            if (pendingAt(challenge.challenger, now)?.let { it.id != challenge.id } == true ||
+                pendingAt(challenge.target, now)?.let { it.id != challenge.id } == true
+            ) return@synchronized false
+            finish(challenge)
+            true
         }
 
     fun resolve(
@@ -116,7 +121,7 @@ class ChallengeRegistry(
         status: ChallengeStatus,
     ): DuelChallenge =
         synchronized(lock) {
-            val challenge = challenges[id] ?: error("Unknown challenge")
+            val challenge = pending[id] ?: terminal[id] ?: error("Unknown challenge")
             when (status) {
                 ChallengeStatus.ACCEPTED, ChallengeStatus.DENIED ->
                     require(actor == challenge.target) { "Only the challenged player can accept or deny" }
@@ -125,85 +130,60 @@ class ChallengeRegistry(
                 ChallengeStatus.PENDING, ChallengeStatus.EXPIRED ->
                     error("Unsupported explicit challenge resolution")
             }
-            val resolved = challenge.resolve(status, clock.instant())
-            challenges[id] = resolved
-            releasePendingPlayers(challenge)
-            pruneTerminalChallenges()
-            resolved
+            finish(challenge.resolve(status, clock.instant()))
         }
 
     fun find(id: ChallengeId): DuelChallenge? = expireIfDue(id)
 
-    /**
-     * Atomically expires one challenge when its deadline has passed.
-     *
-     * Controllers use this from a scheduled task so expiry is observable even
-     * when neither player runs another duel command.
-     */
+    /** Scheduled expiry and command lookups both use the same inclusive deadline. */
     fun expireIfDue(id: ChallengeId): DuelChallenge? =
-        synchronized(lock) {
-            val challenge = challenges[id] ?: return@synchronized null
-            if (challenge.status != ChallengeStatus.PENDING || clock.instant().isBefore(challenge.expiresAt)) {
-                return@synchronized challenge
-            }
-            val expired = challenge.resolve(ChallengeStatus.EXPIRED, clock.instant())
-            challenges[id] = expired
-            releasePendingPlayers(challenge)
-            pruneTerminalChallenges()
-            expired
-        }
+        synchronized(lock) { findAt(id, clock.instant()) }
 
     fun pendingFor(playerId: PlayerId): List<DuelChallenge> =
-        synchronized(lock) {
-            expirePending()
-            challenges.values
-                .filter { it.status == ChallengeStatus.PENDING && (it.challenger == playerId || it.target == playerId) }
-                .sortedBy(DuelChallenge::createdAt)
-        }
+        synchronized(lock) { listOfNotNull(pendingAt(playerId, clock.instant())) }
 
     fun hasIncomingChallenge(playerId: PlayerId): Boolean =
-        pendingFor(playerId).any { it.target == playerId }
+        synchronized(lock) { pendingAt(playerId, clock.instant())?.target == playerId }
 
-    internal fun retainedChallengeCount(): Int = synchronized(lock) { challenges.size }
+    internal fun retainedChallengeCount(): Int = synchronized(lock) { pending.size + terminal.size }
 
-    private fun expirePending() {
-        val now = clock.instant()
-        challenges.replaceAll { _, challenge ->
-            if (challenge.status == ChallengeStatus.PENDING && !now.isBefore(challenge.expiresAt)) {
-                releasePendingPlayers(challenge)
-                challenge.resolve(ChallengeStatus.EXPIRED, now)
-            } else {
-                challenge
-            }
-        }
-        pruneTerminalChallenges()
+    private fun pendingAt(playerId: PlayerId, now: Instant): DuelChallenge? =
+        pendingByPlayer[playerId]?.let { findAt(it, now) }?.takeIf { it.status == ChallengeStatus.PENDING }
+
+    private fun findAt(id: ChallengeId, now: Instant): DuelChallenge? {
+        val challenge = pending[id] ?: return terminal[id]
+        return if (now.isBefore(challenge.expiresAt)) challenge else expire(challenge, now)
     }
 
-    private fun pruneTerminalChallenges() {
-        val terminal = challenges.values.filter { it.status != ChallengeStatus.PENDING }
-        if (terminal.size <= MAX_RETAINED_TERMINAL) return
-        terminal.sortedBy(DuelChallenge::createdAt)
-            .take(terminal.size - MAX_RETAINED_TERMINAL)
-            .forEach { challenges.remove(it.id, it) }
-    }
-
-    private fun claimPendingPlayers(challenge: DuelChallenge) {
+    private fun claim(challenge: DuelChallenge, now: Instant): DuelChallenge {
+        check(pendingAt(challenge.challenger, now) == null) { "The challenger already has a pending challenge" }
+        check(pendingAt(challenge.target, now) == null) { "The target already has a pending challenge" }
+        pending[challenge.id] = challenge
         pendingByPlayer[challenge.challenger] = challenge.id
         pendingByPlayer[challenge.target] = challenge.id
+        return challenge
     }
 
-    private fun releasePendingPlayers(challenge: DuelChallenge) {
+    private fun expire(challenge: DuelChallenge, now: Instant): DuelChallenge =
+        finish(challenge.resolve(ChallengeStatus.EXPIRED, now))
+
+    private fun registerTerminal(challenge: DuelChallenge, now: Instant): DuelChallenge =
+        if (challenge.status == ChallengeStatus.ACCEPTED && !now.isBefore(challenge.expiresAt)) {
+            finish(challenge.copy(status = ChallengeStatus.EXPIRED))
+        } else {
+            finish(challenge)
+        }
+
+    private fun finish(challenge: DuelChallenge): DuelChallenge {
+        pending.remove(challenge.id)
         pendingByPlayer.remove(challenge.challenger, challenge.id)
         pendingByPlayer.remove(challenge.target, challenge.id)
+        terminal[challenge.id] = challenge
+        if (terminal.size > MAX_RETAINED_TERMINAL) terminal.remove(terminal.keys.first())
+        return challenge
     }
 
-    private fun DuelChallenge.hasSameOffer(other: DuelChallenge): Boolean =
-        challenger == other.challenger &&
-            target == other.target &&
-            rules == other.rules &&
-            arenaSelection == other.arenaSelection &&
-            createdAt == other.createdAt &&
-            expiresAt == other.expiresAt
+    private fun DuelChallenge.hasSameOffer(other: DuelChallenge): Boolean = copy(status = other.status) == other
 
     private companion object {
         const val MAX_RETAINED_TERMINAL = 1_024

@@ -234,7 +234,6 @@ internal object ArcDuelsRestartOnlySettingsValidator {
             "mysql.pool",
             "redis",
             "gui",
-            "gui.items",
             "arenas",
             "kits",
         )

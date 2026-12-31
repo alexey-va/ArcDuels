@@ -34,6 +34,7 @@ import ru.ruscrafting.duels.redis.NetworkArenaDirectory
 import ru.ruscrafting.duels.redis.ArenaChoice
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletionException
@@ -79,7 +80,8 @@ class DuelController(
     private val transferRequests = ConcurrentHashMap.newKeySet<Pair<ChallengeId, PlayerId>>()
     private val transferFailureNotifications = ConcurrentHashMap.newKeySet<Pair<ChallengeId, PlayerId>>()
     private val originSnapshots = ConcurrentHashMap<Pair<ChallengeId, PlayerId>, java.util.concurrent.CompletableFuture<Unit>>()
-    private val networkPendingPlayers = ConcurrentHashMap.newKeySet<PlayerId>()
+    // Owned by the Paper thread, from routing through any outstanding wager preparation.
+    private val preparingByPlayer = mutableMapOf<PlayerId, ChallengeId>()
     private val fundingChallenges = ConcurrentHashMap<ChallengeId, DuelChallenge>()
     private val wagerStarts = ConcurrentHashMap.newKeySet<ChallengeId>()
     private val cancelledFunding = ConcurrentHashMap.newKeySet<ChallengeId>()
@@ -95,7 +97,7 @@ class DuelController(
     private val playerComponents = DuelPlayerComponents(statistics, locales)
 
     /** Accepted challenges retain their original kit and arena ids until routing completes. */
-    internal fun activeAcceptedMatchCount(): Int = acceptedMatches.size
+    internal fun activeAcceptedMatchCount(): Int = acceptedMatches.size + fundingChallenges.size
 
     init {
         require(!transferTimeout.isNegative && !transferTimeout.isZero) { "Network transfer timeout must be positive" }
@@ -122,16 +124,24 @@ class DuelController(
 
     internal fun hasReturnOffer(player: Player): Boolean = returnOffers.containsKey(PlayerId(player.uniqueId))
 
+    private fun unavailableForChallenge(player: Player): Boolean =
+        PlayerId(player.uniqueId) in preparingByPlayer || sessions.isEngaged(player) ||
+            shouldBlockNewChallenge(sessions.isStateLocked(player), sessions.isPostMatchWaiting(player), hasReturnOffer(player))
+
     private fun challengeInternal(
         challenger: Player,
         requestedTarget: DuelTarget,
         rules: DuelRules,
         arenaSelection: ArenaSelection?,
         recoveryMatchId: MatchId?,
-    ) {
+    ): Component? {
+        // A visible rejection keeps the current draft. Only a published offer dismisses the dialog.
+        fun reject(key: String) = locales.component(challenger, key).also {
+            challenger.sendMessage(locales.frameNotice(challenger, it))
+        }
+
         if (rules.stakeMinor > 0L && (wagers == null || !wagersReady())) {
-            challenger.sendMessage(locales.notice(challenger, "wager.unavailable"))
-            return
+            return reject("wager.unavailable")
         }
         DuelLog.debug(
             "challenge-request",
@@ -145,41 +155,23 @@ class DuelController(
             arenaSelection?.let { "${it.serverId.value}:${it.arenaId.value}" } ?: "auto",
         )
         if (!isLoadoutAllowed(rules.mode)) {
-            challenger.sendMessage(locales.notice(challenger, "controller.kits-only"))
-            return
+            return reject("controller.kits-only")
         }
         val target = targets.find(requestedTarget.uniqueId)
         if (target == null || target.uniqueId == challenger.uniqueId) {
-            challenger.sendMessage(locales.notice(challenger, "error.player-left"))
-            return
+            return reject("error.player-left")
         }
         val localTarget = plugin.server.getPlayer(target.uniqueId)
-        if (sessions.isEngaged(challenger) ||
-            shouldBlockNewChallenge(
-                stateLocked = sessions.isStateLocked(challenger),
-                postMatchWaiting = sessions.isPostMatchWaiting(challenger),
-                hasReturnOffer = hasReturnOffer(challenger),
-            ) ||
-            PlayerId(challenger.uniqueId) in networkPendingPlayers ||
-            (localTarget != null &&
-                (sessions.isEngaged(localTarget) ||
-                    shouldBlockNewChallenge(
-                        stateLocked = sessions.isStateLocked(localTarget),
-                        postMatchWaiting = sessions.isPostMatchWaiting(localTarget),
-                        hasReturnOffer = hasReturnOffer(localTarget),
-                    ) ||
-                    PlayerId(localTarget.uniqueId) in networkPendingPlayers))
+        if (unavailableForChallenge(challenger) || PlayerId(target.uniqueId) in preparingByPlayer ||
+            (localTarget != null && unavailableForChallenge(localTarget))
         ) {
-            challenger.sendMessage(locales.notice(challenger, "controller.busy"))
-            return
+            return reject("controller.busy")
         }
         val capturedKitFingerprint = rules.kitId?.let(kitFingerprint)
         if ((challengeBus != null || arenaDirectory != null) && rules.kitId != null && capturedKitFingerprint == null) {
-            challenger.sendMessage(locales.notice(challenger, "controller.failed"))
-            return
+            return reject("controller.failed")
         }
-        // A plugin can change permissions during InventoryCloseEvent, after the last menu click.
-        if (!challenger.checkDuelAccess(locales)) return
+        if (!challenger.checkDuelAccess(locales)) return Component.empty()
         runCatching { challenges.create(PlayerId(challenger.uniqueId), PlayerId(target.uniqueId), rules, arenaSelection) }
             .onSuccess { challenge ->
                 DuelLog.info(
@@ -207,9 +199,9 @@ class DuelController(
                     notifyChallenge(localTarget, challenger.name, challenge)
                 } else {
                     val bus = challengeBus ?: run {
-                        challenges.registerResolution(challenge.resolve(ChallengeStatus.CANCELLED, clock.instant()))
-                        challenger.sendMessage(locales.component(challenger, "controller.network-unavailable"))
-                        return@onSuccess
+                        challenges.resolve(challenge.id, challenge.challenger, ChallengeStatus.CANCELLED)
+                        contexts.remove(challenge.id)
+                        return reject("controller.network-unavailable")
                     }
                     val published = publishMessage(
                         bus,
@@ -234,8 +226,7 @@ class DuelController(
                             challenges.resolve(challenge.id, challenge.challenger, ChallengeStatus.CANCELLED)
                         }
                         contexts.remove(challenge.id)
-                        challenger.sendMessage(locales.component(challenger, "controller.network-unavailable"))
-                        return@onSuccess
+                        return reject("controller.network-unavailable")
                     }
                 }
                 sendPlayerNotice(challenger, target.uniqueId, target.name, "controller.sent", challenge.id)
@@ -243,30 +234,38 @@ class DuelController(
             }
             .onFailure {
                 DuelLog.warn("challenge-create-failed", challenger, "target={} error={}", target.name, it.message)
-                challenger.sendMessage(locales.notice(challenger, "controller.failed"))
+                return reject("controller.failed")
             }
+        return null
     }
 
     fun accept(
         player: Player,
         challengeId: ChallengeId? = null,
     ) {
+        // Mutual rematch confirmation may arrive after an asynchronous history lookup.
+        if (!player.checkDuelAccess(locales)) return
         val challenge = resolveCandidate(player, challengeId, incoming = true) ?: return
         if (!isLoadoutAllowed(challenge.rules.mode)) {
             player.sendMessage(locales.notice(player, "controller.kits-only"))
             return
         }
         DuelLog.debug("challenge-accept-request", MatchId(challenge.id.value), player, "player={}", player.name)
-        if (challenge.challenger in networkPendingPlayers || challenge.target in networkPendingPlayers) {
+        val localPlayers = participants(challenge)
+        if (localPlayers.any(::unavailableForChallenge) || challenge.challenger in preparingByPlayer || challenge.target in preparingByPlayer) {
             player.sendMessage(locales.notice(player, "controller.busy"))
             return
         }
-        val bothLocal = participants(challenge).size == 2
+        val bothLocal = localPlayers.size == 2
         if (!bothLocal && challengeBus == null) {
             player.sendMessage(locales.component(player, "controller.network-unavailable"))
             return
         }
         val requiredKitFingerprint = contexts[challenge.id]?.kitFingerprint
+        if (arenaDirectory != null && challenge.rules.kitId != null && requiredKitFingerprint == null) {
+            player.sendMessage(locales.notice(player, "controller.failed"))
+            return
+        }
         val matchServer =
             arenaDirectory?.select(
                 challenge.rules,
@@ -279,6 +278,7 @@ class DuelController(
             player.sendMessage(locales.notice(player, "controller.no-network-arena"))
             return
         }
+        val acceptedAt = clock.instant()
         val accepted =
             runCatching { challenges.resolve(challenge.id, PlayerId(player.uniqueId), ChallengeStatus.ACCEPTED) }
                 .getOrElse {
@@ -307,7 +307,7 @@ class DuelController(
         if (shouldStartDirectLocalMatch(bothLocal, continuesFromArenaLobby, matchServer, localServer)) {
             scheduleAcceptedMatch(accepted, localServer)
         } else {
-            if (!publishResolution(accepted, requireNotNull(matchServer))) {
+            if (!publishResolution(accepted, requireNotNull(matchServer), acceptedAt)) {
                 participants(accepted).forEach { it.sendMessage(locales.component(it, "controller.network-unavailable")) }
             }
         }
@@ -332,12 +332,12 @@ class DuelController(
         runCatching { challenges.resolve(challenge.id, PlayerId(player.uniqueId), status) }
             .onSuccess { resolved ->
                 cancelChallengeExpiry(resolved.id)
+                val localPlayers = participants(resolved)
                 when {
                     resolved.status == ChallengeStatus.EXPIRED -> announceExpired(resolved)
-                    participants(resolved).size == 2 || challengeBus == null ->
-                        participants(resolved).forEach { it.sendMessage(locales.notice(it, noticeKey)) }
-                    !publishResolution(resolved, null) ->
+                    localPlayers.size < 2 && challengeBus != null && !publishResolution(resolved, null) ->
                         player.sendMessage(locales.component(player, "controller.network-unavailable"))
+                    else -> localPlayers.forEach { it.sendMessage(locales.notice(it, noticeKey)) }
                 }
             }
             .onFailure { player.sendMessage(locales.notice(player, "controller.failed")) }
@@ -389,14 +389,26 @@ class DuelController(
     }
 
     fun handleQuit(player: Player) {
+        val id = PlayerId(player.uniqueId)
         cancelWagerPreparation(player)
-        returnOffers.remove(PlayerId(player.uniqueId))
+        returnOffers.remove(id)
+        challenges.pendingFor(id).singleOrNull()?.let { offer ->
+            val status = if (offer.challenger == id) ChallengeStatus.CANCELLED else ChallengeStatus.DENIED
+            resolveChallengeAction(player, offer.id, status)
+        }
+        // A proxy transfer itself fires quit. Only direct matches require both original connections here.
+        val routing = preparingByPlayer[id]?.let(acceptedMatches::get) ?: return
+        if (routing.networkMessage != null) return
+        stopAcceptedMatch(routing.challenge.id)
+        participants(routing.challenge).filterNot { it.uniqueId == player.uniqueId }.forEach {
+            it.sendMessage(locales.notice(it, "error.player-left"))
+        }
     }
 
     private fun cancelWagerPreparation(player: Player): Boolean {
-        val id = PlayerId(player.uniqueId)
-        val challenge = fundingChallenges.values.firstOrNull { it.challenger == id || it.target == id } ?: return false
-        cancelledFunding += challenge.id
+        val challengeId = preparingByPlayer[PlayerId(player.uniqueId)] ?: return false
+        if (challengeId !in fundingChallenges.keys) return false
+        cancelledFunding += challengeId
         return true
     }
 
@@ -561,7 +573,7 @@ class DuelController(
         completionSubscription.close()
         cancellationSubscription.close()
         recoverySubscription.close()
-        acceptedTasks.values.forEach(BukkitTask::cancel)
+        acceptedMatches.keys.toList().forEach(::stopAcceptedMatch)
         challengeExpiryTasks.values.forEach(BukkitTask::cancel)
         returnTasks.values.forEach(BukkitTask::cancel)
         acceptedTasks.clear()
@@ -572,7 +584,7 @@ class DuelController(
         transferRequests.clear()
         transferFailureNotifications.clear()
         originSnapshots.clear()
-        networkPendingPlayers.clear()
+        preparingByPlayer.clear()
         returnRequests.clear()
         returnFailureNotifications.clear()
         returnOffers.clear()
@@ -584,17 +596,20 @@ class DuelController(
     }
 
     private fun onNetworkMessage(message: CrossServerChallengeMessage) {
+        val receivedAt = clock.instant()
         runSync {
             when (message.type) {
                 ChallengeMessageType.OFFER -> receiveOffer(message)
-                ChallengeMessageType.RESOLUTION -> receiveResolution(message)
+                ChallengeMessageType.RESOLUTION -> receiveResolution(message, receivedAt)
             }
         }
     }
 
     private fun receiveOffer(message: CrossServerChallengeMessage) {
-        val target = plugin.server.getPlayer(message.challenge.target.value) ?: return
-        if (!clock.instant().isBefore(message.challenge.expiresAt)) return
+        if (message.targetCurrentServer != localServer || !clock.instant().isBefore(message.challenge.expiresAt)) return
+        // A reordered offer must not overwrite the routes or kit generation for a known decision.
+        if (challenges.find(message.challenge.id) != null) return
+        val target = plugin.server.getPlayer(message.challenge.target.value)
         DuelLog.debug(
             "challenge-network-offer",
             MatchId(message.challenge.id.value),
@@ -616,26 +631,32 @@ class DuelController(
                 kitFingerprint = message.kitFingerprint,
             ),
         )
-        if (!isLoadoutAllowed(message.challenge.rules.mode) || sessions.isEngaged(target) || sessions.isStateLocked(target) || PlayerId(target.uniqueId) in networkPendingPlayers) {
-            if (!publishResolution(message.challenge.resolve(ChallengeStatus.DENIED, clock.instant()), null)) {
-                target.sendMessage(locales.component(target, "controller.network-unavailable"))
-            }
+        if (target == null || !isLoadoutAllowed(message.challenge.rules.mode) ||
+            message.challenge.challenger in preparingByPlayer || unavailableForChallenge(target)
+        ) {
+            declineNetworkOffer(message.challenge, target)
             return
         }
-        runCatching { challenges.register(message.challenge) }
-            .onSuccess { registered ->
-                notifyChallenge(target, message.challengerName, registered)
-                scheduleChallengeExpiry(registered, broadcast = false)
-            }
-            .onFailure {
-                plugin.logger.warning("Rejected network challenge ${message.challenge.id}: ${it.message}")
-                if (!publishResolution(message.challenge.resolve(ChallengeStatus.DENIED, clock.instant()), null)) {
-                    target.sendMessage(locales.component(target, "controller.network-unavailable"))
-                }
-            }
+        val registered = try {
+            challenges.register(message.challenge)
+        } catch (_: IllegalStateException) {
+            // A different pending challenge already owns one of these players.
+            declineNetworkOffer(message.challenge, target)
+            return
+        }
+        if (registered.status != ChallengeStatus.PENDING) return
+        notifyChallenge(target, message.challengerName, registered)
+        scheduleChallengeExpiry(registered, broadcast = false)
     }
 
-    private fun receiveResolution(message: CrossServerChallengeMessage) {
+    private fun declineNetworkOffer(offer: DuelChallenge, target: Player?) {
+        val declined = challenges.registerResolution(offer.resolve(ChallengeStatus.DENIED, clock.instant()))
+        if (declined.status == ChallengeStatus.DENIED && !publishResolution(declined, null) && target != null) {
+            target.sendMessage(locales.component(target, "controller.network-unavailable"))
+        }
+    }
+
+    private fun receiveResolution(message: CrossServerChallengeMessage, receivedAt: Instant) {
         DuelLog.debug(
             "challenge-network-resolution",
             MatchId(message.challenge.id.value),
@@ -644,11 +665,32 @@ class DuelController(
             message.challenge.status,
             message.matchServer?.value,
         )
-        runCatching { challenges.registerResolution(message.challenge) }
-            .getOrElse {
-                plugin.logger.warning("Rejected network challenge resolution ${message.challenge.id}: ${it.message}")
+        val original = contexts[message.challenge.id]
+        if (original != null && (original.kitFingerprint != message.kitFingerprint ||
+                original.recoveryMatchId != message.recoveryMatchId ||
+                original.challengerRoute.currentServer != message.challengerCurrentServer ||
+                original.targetRoute.currentServer != message.targetCurrentServer)
+        ) return
+        // A local echo or duplicate delivery must never repeat side effects. Network
+        // acceptance is ordered by the decision, independent of Paper callback delay.
+        val acceptedAt = if (message.challenge.status == ChallengeStatus.ACCEPTED) {
+            val at = NetworkAcceptanceId.read(message, receivedAt) ?: return
+            val timeout = runtimeSettings()?.transferTimeout ?: transferTimeout
+            if (!challenges.registerNetworkAcceptance(message.challenge, at, timeout)) return
+            at
+        } else {
+            val existing = challenges.find(message.challenge.id)
+            if (existing != null && existing.status != ChallengeStatus.PENDING && existing.status != ChallengeStatus.EXPIRED) return
+            val registered = try {
+                challenges.registerResolution(message.challenge)
+            } catch (failure: IllegalArgumentException) {
+                plugin.logger.warning("Rejected network challenge resolution ${message.challenge.id}: ${failure.message}")
                 return
             }
+            // Retain a late explicit denial/cancellation over passive expiry without sending a second notice.
+            if (existing?.status == ChallengeStatus.EXPIRED || registered.status != message.challenge.status) return
+            null
+        }
         cancelChallengeExpiry(message.challenge.id)
         rememberContext(
             message.challenge.id,
@@ -663,7 +705,7 @@ class DuelController(
             ),
         )
         when (message.challenge.status) {
-            ChallengeStatus.ACCEPTED -> acceptNetworkMatch(message)
+            ChallengeStatus.ACCEPTED -> acceptNetworkMatch(message, requireNotNull(acceptedAt))
             ChallengeStatus.DENIED -> participants(message.challenge).forEach { it.sendMessage(locales.notice(it, "controller.denied")) }
             ChallengeStatus.CANCELLED -> participants(message.challenge).forEach { it.sendMessage(locales.notice(it, "controller.cancelled")) }
             ChallengeStatus.EXPIRED -> notifyExpiredParticipants(message.challenge)
@@ -671,7 +713,7 @@ class DuelController(
         }
     }
 
-    private fun publishResolution(challenge: DuelChallenge, matchServer: ServerId?): Boolean {
+    private fun publishResolution(challenge: DuelChallenge, matchServer: ServerId?, acceptedAt: Instant? = null): Boolean {
         val bus = challengeBus ?: return false
         val existing = contexts[challenge.id]
         val observedChallenger = targets.find(challenge.challenger.value)?.server
@@ -696,10 +738,13 @@ class DuelController(
                 recoveryMatchId = existing?.recoveryMatchId,
                 kitFingerprint = existing?.kitFingerprint ?: challenge.rules.kitId?.let(kitFingerprint),
             )
-        return publishMessage(
-            bus,
+        val message =
             CrossServerChallengeMessage(
-                messageId = "${challenge.id}:${challenge.status.name.lowercase()}:${localServer.value}",
+                messageId = if (challenge.status == ChallengeStatus.ACCEPTED) {
+                    NetworkAcceptanceId.encode(challenge.id, localServer, requireNotNull(acceptedAt))
+                } else {
+                    "${challenge.id}:${challenge.status.name.lowercase()}:${localServer.value}"
+                },
                 sourceServer = localServer,
                 type = ChallengeMessageType.RESOLUTION,
                 challenge = challenge,
@@ -712,8 +757,10 @@ class DuelController(
                 challengerCurrentServer = context.challengerRoute.currentServer,
                 targetCurrentServer = context.targetRoute.currentServer,
                 recoveryMatchId = context.recoveryMatchId,
-            ),
-        )
+            )
+        if (!publishMessage(bus, message)) return false
+        if (challenge.status == ChallengeStatus.ACCEPTED) acceptNetworkMatch(message, requireNotNull(acceptedAt))
+        return true
     }
 
     private fun publishMessage(
@@ -730,12 +777,20 @@ class DuelController(
             false
         }
 
-    private fun acceptNetworkMatch(message: CrossServerChallengeMessage) {
+    private fun acceptNetworkMatch(message: CrossServerChallengeMessage, acceptedAt: Instant) {
         if (!isLoadoutAllowed(message.challenge.rules.mode)) {
             participants(message.challenge).forEach { it.sendMessage(locales.notice(it, "controller.kits-only")) }
             return
         }
         val host = requireNotNull(message.matchServer)
+        val challenge = message.challenge
+        if (challenge.challenger in preparingByPlayer || challenge.target in preparingByPlayer ||
+            challenges.pendingFor(challenge.challenger).isNotEmpty() || challenges.pendingFor(challenge.target).isNotEmpty() ||
+            participants(challenge).any(sessions::isEngaged)
+        ) {
+            participants(challenge).forEach { it.sendMessage(locales.notice(it, "controller.busy")) }
+            return
+        }
         if (message.recoveryMatchId == null) {
             if (!returnLobbyPlayersForNewMatch(message.challenge)) return
         } else if (localServer == host) {
@@ -743,7 +798,7 @@ class DuelController(
                 player.sendMessage(locales.notice(player, "controller.rematch-return"))
             }
         }
-        scheduleAcceptedMatch(message.challenge, host, message)
+        scheduleAcceptedMatch(message.challenge, host, message, acceptedAt)
     }
 
     private fun returnLobbyPlayersForNewMatch(challenge: DuelChallenge): Boolean {
@@ -776,6 +831,7 @@ class DuelController(
         challenge: DuelChallenge,
         host: ServerId,
         networkMessage: CrossServerChallengeMessage? = null,
+        acceptedAt: Instant = clock.instant(),
     ) {
         if (networkMessage?.recoveryMatchId != null && localServer != host) return
         if (networkMessage != null && localServer != host &&
@@ -784,7 +840,7 @@ class DuelController(
             return
         }
         val effectiveTransferTimeout = runtimeSettings()?.transferTimeout ?: transferTimeout
-        val accepted = AcceptedMatch(challenge, host, networkMessage, clock.millis() + effectiveTransferTimeout.toMillis())
+        val accepted = AcceptedMatch(challenge, host, networkMessage, acceptedAt.plus(effectiveTransferTimeout).toEpochMilli())
         DuelLog.info(
             "match-routing-start",
             MatchId(challenge.id.value),
@@ -794,14 +850,13 @@ class DuelController(
             networkMessage != null,
             effectiveTransferTimeout.toMillis(),
         )
-        acceptedMatches.putIfAbsent(challenge.id, accepted)
+        if (acceptedMatches.putIfAbsent(challenge.id, accepted) != null) return
         // Only the arena host must suppress join-time recovery while transferred
         // participants arrive. Origin nodes must remain ready to recover a player
         // who returns quickly after a short or cancelled match.
         if (networkMessage != null && localServer == host) sessions.expectNetworkMatch(challenge)
-        networkPendingPlayers += challenge.challenger
-        networkPendingPlayers += challenge.target
-        if (acceptedTasks.containsKey(challenge.id)) return
+        preparingByPlayer[challenge.challenger] = challenge.id
+        preparingByPlayer[challenge.target] = challenge.id
         val task =
             plugin.server.scheduler.runTaskTimer(
                 plugin,
@@ -833,6 +888,7 @@ class DuelController(
         }
         val localParticipants = participants(challenge)
         if (accepted.networkMessage != null) {
+            if (localParticipants.any(sessions::isEngaged)) return abortBusyRoute(accepted)
             val originPreparation = prepareLocalOriginSnapshots(accepted, localParticipants)
             if (originPreparation == OriginPreparation.WAIT) return
             if (originPreparation == OriginPreparation.FAILED) {
@@ -899,26 +955,35 @@ class DuelController(
             )
         when (decision) {
             AcceptedMatchDecision.WAIT -> return
-            AcceptedMatchDecision.CANCEL_BUSY -> {
-                stopAcceptedMatch(challengeId)
-                return
-            }
+            AcceptedMatchDecision.CANCEL_BUSY -> return abortBusyRoute(accepted)
             AcceptedMatchDecision.START -> Unit
         }
         stopAcceptedMatch(challengeId)
         startLocal(challenge, accepted.networkMessage)
     }
 
+    private fun abortBusyRoute(accepted: AcceptedMatch) {
+        participants(accepted.challenge).forEach { it.sendMessage(locales.notice(it, "controller.busy")) }
+        returnAcceptedPlayers(accepted)
+        stopAcceptedMatch(accepted.challenge.id)
+    }
+
     private fun stopAcceptedMatch(challengeId: ChallengeId) {
-        acceptedMatches.remove(challengeId)?.challenge?.let { challenge ->
-            networkPendingPlayers -= challenge.challenger
-            networkPendingPlayers -= challenge.target
-            sessions.stopExpectingNetworkMatch(challenge)
+        acceptedMatches.remove(challengeId)?.let { accepted ->
+            releaseParticipants(accepted.challenge)
+            if (accepted.networkMessage != null && accepted.host == localServer) {
+                sessions.stopExpectingNetworkMatch(accepted.challenge)
+            }
         }
         acceptedTasks.remove(challengeId)?.cancel()
         transferRequests.removeIf { it.first == challengeId }
         transferFailureNotifications.removeIf { it.first == challengeId }
         originSnapshots.keys.removeIf { it.first == challengeId }
+    }
+
+    private fun releaseParticipants(challenge: DuelChallenge) {
+        preparingByPlayer.remove(challenge.challenger, challenge.id)
+        preparingByPlayer.remove(challenge.target, challenge.id)
     }
 
     private fun startLocal(
@@ -937,14 +1002,14 @@ class DuelController(
             return
         }
         if (fundingChallenges.putIfAbsent(challenge.id, challenge) != null) return
-        networkPendingPlayers += challenge.challenger
-        networkPendingPlayers += challenge.target
+        preparingByPlayer[challenge.challenger] = challenge.id
+        preparingByPlayer[challenge.target] = challenge.id
         money.prepare(challenge).whenComplete { prepared, failure ->
             runSync {
                 fundingChallenges.remove(challenge.id)
-                networkPendingPlayers -= challenge.challenger
-                networkPendingPlayers -= challenge.target
-                val cancelled = cancelledFunding.remove(challenge.id) || participants(challenge).size != 2
+                releaseParticipants(challenge)
+                val players = participants(challenge)
+                val cancelled = cancelledFunding.remove(challenge.id) || players.size != 2 || players.any(sessions::isEngaged)
                 if (failure != null || prepared !is WagerPrepareResult.Ready || cancelled) {
                     money.settle(MatchId(challenge.id.value), null).whenComplete { _, _ -> wagerStarts.remove(challenge.id) }
                     val key = when {
@@ -1118,20 +1183,31 @@ class DuelController(
     private fun returnAcceptedPlayers(accepted: AcceptedMatch) {
         val message = accepted.networkMessage ?: return
         if (message.recoveryMatchId != null) return
-        participants(accepted.challenge).forEach { player ->
-            val destination = originFor(message, PlayerId(player.uniqueId))
+        val challenge = accepted.challenge
+        for (playerId in listOf(challenge.challenger, challenge.target)) {
+            val destination = originFor(message, playerId)
             if (destination == localServer) {
-                sessions.requestRecovery(player)
-            } else {
-                val result =
-                    transferPlayer(
-                        player,
-                        destination,
-                        MatchId(accepted.challenge.id.value),
-                        "cancel-return-transfer-failed",
-                    )
-                if (!isSuccessfulBackendTransfer(result)) sessions.requestRecovery(player)
+                val snapshot = originSnapshots[challenge.id to playerId]
+                // One origin may still be committing when its peer fails or the transfer times out.
+                // Wait for that exact write, then recheck the current connection and escrow on Paper.
+                if (snapshot != null && !snapshot.isDone) {
+                    snapshot.whenComplete { _, _ -> runSync { recoverCancelledOrigin(challenge, playerId) } }
+                } else {
+                    recoverCancelledOrigin(challenge, playerId)
+                }
+                continue
             }
+            val player = plugin.server.getPlayer(playerId.value) ?: continue
+            if (sessions.isEngaged(player)) continue
+            val result = transferPlayer(player, destination, MatchId(challenge.id.value), "cancel-return-transfer-failed")
+            if (!isSuccessfulBackendTransfer(result)) sessions.requestRecovery(player)
+        }
+    }
+
+    private fun recoverCancelledOrigin(challenge: DuelChallenge, playerId: PlayerId) {
+        val player = plugin.server.getPlayer(playerId.value) ?: return
+        if (!sessions.isEngaged(player) && sessions.hasOriginSnapshot(player, challenge)) {
+            sessions.requestRecovery(player)
         }
     }
 
@@ -1216,9 +1292,7 @@ class DuelController(
         listOf(match.firstPlayer, match.secondPlayer).forEach { playerId ->
             val player = plugin.server.getPlayer(playerId.value) ?: return@forEach
             val opponentId = match.opponentOf(playerId)
-            resolveNameAsync(opponentId).thenCompose { opponentName ->
-                playerComponents.load(player, opponentId.value, opponentName)
-            }.whenComplete { opponent, _ ->
+            playerComponents.load(player, opponentId.value, resolveNameAsync(opponentId)).whenComplete { opponent, _ ->
                 runSync {
                     if (!player.isOnline) return@runSync
                     val opponentComponent = opponent ?: playerComponents.component(player, opponentId.value, resolveName(opponentId))
@@ -1275,9 +1349,7 @@ class DuelController(
         if (!player.isOnline || sessions.matchFor(player) != null || sessions.isPreparing(player)) return
         val playerId = PlayerId(player.uniqueId)
         val opponentId = recorded.opponentOf(playerId)
-        resolveNameAsync(opponentId).thenCompose { opponentName ->
-            playerComponents.load(player, opponentId.value, opponentName)
-        }.whenComplete { opponent, _ ->
+        playerComponents.load(player, opponentId.value, resolveNameAsync(opponentId)).whenComplete { opponent, _ ->
             runSync {
                 if (!player.isOnline || sessions.matchFor(player) != null || sessions.isPreparing(player)) return@runSync
                 val opponentComponent = opponent ?: playerComponents.component(player, opponentId.value, resolveName(opponentId))
@@ -1411,9 +1483,8 @@ class DuelController(
 
     private fun resolveCandidate(player: Player, challengeId: ChallengeId?, incoming: Boolean): DuelChallenge? {
         val playerId = PlayerId(player.uniqueId)
-        val pending = challenges.pendingFor(playerId)
-        val candidate = challengeId?.let(challenges::find)
-            ?: pending.lastOrNull { if (incoming) it.target == playerId else it.challenger == playerId }
+        // An expired chat button must never fall back to a newer offer with different terms.
+        val candidate = if (challengeId != null) challenges.find(challengeId) else challenges.pendingFor(playerId).singleOrNull()
         if (candidate != null && if (incoming) candidate.target != playerId else candidate.challenger != playerId) {
             player.sendMessage(locales.notice(player, if (incoming) "controller.no-incoming" else "controller.no-outgoing"))
             return null
@@ -1470,10 +1541,9 @@ class DuelController(
     }
 
     private fun announceExpired(challenge: DuelChallenge, broadcast: Boolean = true) {
-        if (challengeBus == null || !broadcast) {
-            notifyExpiredParticipants(challenge)
-        } else if (!publishResolution(challenge, null)) {
-            notifyExpiredParticipants(challenge)
+        notifyExpiredParticipants(challenge)
+        if (broadcast && challengeBus != null && contexts[challenge.id]?.challengerRoute?.currentServer == localServer) {
+            publishResolution(challenge, null)
         }
     }
 

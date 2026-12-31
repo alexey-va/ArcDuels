@@ -58,6 +58,16 @@ class RemoteGroupArenaTest : StringSpec({
                             reported shouldContain GroupLobbyMessageType.STARTED
                             paper.performTicks(3)
                             verify(exactly = 1) { sessions.startNetwork(any(), any(), any(), any(), any()) }
+
+                            val another = message.copy(lobbyId = UUID.randomUUID(), messageId = "group:another")
+                            deliver(another)
+                            harness.players.last().addAttachment(harness.plugin, USE_PERMISSION, false)
+                            another.participants.forEach { member -> deliver(another.copy(
+                                messageId = "group:another:ready:${member.playerId}", type = GroupLobbyMessageType.READY,
+                                targetId = member.playerId,
+                            )) }
+                            verify(exactly = 1) { sessions.startNetwork(any(), any(), any(), any(), any()) }
+                            reported.last() shouldBe GroupLobbyMessageType.START_FAILED
                         }
                     }
                 }

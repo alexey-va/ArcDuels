@@ -113,8 +113,9 @@ class MySqlDuelWagerRepositoryIntegrationTest : StringSpec() {
             val player = PlayerId(UUID.randomUUID())
             val preset = DuelPreset(player, 1, DuelRules(DuelMode.OWN_INVENTORY, stakeMinor = 12_345), null,
                 Instant.parse("2026-10-29T12:00:00Z"))
-            statistics.savePreset(preset).join()
-            statistics.savePreset(preset.copy(slot = 2, rules = preset.rules.copy(stakeMinor = 0))).join()
+            statistics.compareAndSet(player, 1, null, preset).join() shouldBe true
+            val free = preset.copy(slot = 2, rules = preset.rules.copy(stakeMinor = 0))
+            statistics.compareAndSet(player, 2, null, free).join() shouldBe true
             statistics.presets(player).join().map { it.rules.stakeMinor } shouldBe listOf(12_345L, 0L)
         }
     }

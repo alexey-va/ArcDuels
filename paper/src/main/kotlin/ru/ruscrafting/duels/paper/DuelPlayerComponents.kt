@@ -18,25 +18,44 @@ internal class DuelPlayerComponents(
         viewer: Player,
         playerId: UUID,
         playerName: String,
-    ): CompletableFuture<Component> =
-        statistics.find(PlayerId(playerId)).handle { stats, _ -> component(viewer, playerId, playerName, stats) }
+    ): CompletableFuture<Component> = load(viewer, playerId, CompletableFuture.completedFuture(playerName))
+
+    /** Capture Bukkit state on Paper before either the name or statistics lookup can complete on a worker. */
+    fun load(
+        viewer: Player,
+        playerId: UUID,
+        playerName: CompletableFuture<String>,
+    ): CompletableFuture<Component> {
+        val viewerId = viewer.uniqueId
+        val language = locales.language(viewer)
+        val stats = statistics.find(PlayerId(playerId)).handle { value, _ -> value }
+        return playerName.thenCombine(stats) { name, value -> render(viewerId, language, playerId, name, value) }
+    }
 
     fun component(
         viewer: Player,
         playerId: UUID,
         playerName: String,
         stats: PlayerStatistics? = null,
+    ): Component = render(viewer.uniqueId, locales.language(viewer), playerId, playerName, stats)
+
+    private fun render(
+        viewerId: UUID,
+        language: String,
+        playerId: UUID,
+        playerName: String,
+        stats: PlayerStatistics?,
     ): Component {
         val hover =
             if (stats == null) {
-                locales.component(
-                    viewer,
+                locales.componentForLanguage(
+                    language,
                     "player-link.hover-unavailable",
                     LocaleService.text("player", playerName),
                 )
             } else {
-                locales.component(
-                    viewer,
+                locales.componentForLanguage(
+                    language,
                     "player-link.hover",
                     LocaleService.text("player", playerName),
                     LocaleService.text("rating", stats.rating),
@@ -47,14 +66,14 @@ internal class DuelPlayerComponents(
                 )
             }
         val name =
-            locales.component(
-                viewer,
+            locales.componentForLanguage(
+                language,
                 "player-link.name",
                 LocaleService.text("player", playerName),
             ).hoverEvent(HoverEvent.showText(hover))
         val command =
             when {
-                playerId == viewer.uniqueId -> "/duel stats"
+                playerId == viewerId -> "/duel stats"
                 playerName.matches(MINECRAFT_NAME) -> "/duel $playerName"
                 else -> null
             }

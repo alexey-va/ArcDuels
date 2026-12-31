@@ -11,8 +11,6 @@ import io.mockk.verify
 import net.kyori.adventure.text.format.TextDecoration
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Bukkit
-import org.bukkit.event.inventory.ClickType
-import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.inventory.Inventory
 import org.mockbukkit.mockbukkit.entity.PlayerMock
@@ -42,7 +40,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 class MultiplayerInvitationMockBukkitTest : StringSpec({
-    "setup enforces minimum teams bottom-inventory isolation and single-page chrome" {
+    "setup requires three participants and never opens a chest or offers a second page for two candidates" {
         MockBukkitTestRuntime.open().use { paper ->
             failOnUnsupportedMockBukkitOperation {
                 multiplayerHarness(paper, listOf("GroupHost", "Alpha", "Bravo")).use { harness ->
@@ -50,23 +48,79 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                     val host = harness.players.first().apply { setLocale(Locale.ENGLISH) }
 
                     gui.open(host)
-                    host.openInventory.topInventory.getItem(40)?.type shouldBe Material.GRAY_STAINED_GLASS_PANE
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.GRAY_CONCRETE
-                    host.assertOpenInventoryItemsNonItalic()
-
-                    host.click(28)
-                    host.click(28)
-                    host.openInventory.topInventory.getItem(28)?.type shouldBe Material.YELLOW_WOOL
-                    host.click(10)
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.GRAY_CONCRETE
-                    host.click(11)
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_CONCRETE
-
-                    val selectedBefore = host.openInventory.topInventory.getItem(10).plainLore()
-                    host.click(45).isCancelled shouldBe true
-                    host.openInventory.topInventory.getItem(10).plainLore() shouldBe selectedBefore
-                    host.assertOpenInventoryItemsNonItalic()
+                    (host.openInventory.topInventory as Inventory?) shouldBe null
+                    harness.has(host, "invite") shouldBe false
+                    harness.click(host, "layout", "three_teams", "players")
+                    harness.has(host, "next") shouldBe false
+                    harness.click(host, "player_0", "exit")
+                    harness.has(host, "invite") shouldBe false
+                    harness.body(host).contains("three teams") shouldBe true
+                    harness.click(host, "players", "player_1", "exit")
+                    harness.has(host, "invite") shouldBe true
+                    harness.screen(host).buttons.forEach { button ->
+                        button.label.iterable(net.kyori.adventure.text.ComponentIteratorType.DEPTH_FIRST)
+                            .none { it.decoration(TextDecoration.ITALIC) == TextDecoration.State.TRUE } shouldBe true
+                    }
+                    (host.openInventory.topInventory as Inventory?) shouldBe null
                     gui.close()
+                }
+            }
+        }
+    }
+
+    "the picker skips players without duel access and checks accepted players again before starting" {
+        MockBukkitTestRuntime.open().use { paper ->
+            failOnUnsupportedMockBukkitOperation {
+                multiplayerHarness(paper, listOf("Host", "Alpha", "Bravo", "Charlie")).use { harness ->
+                    val gui = harness.registerGui()
+                    val (host, alpha, bravo, charlie) = harness.players
+                    charlie.addAttachment(harness.plugin, "arcduels.use", false)
+
+                    gui.open(host)
+                    harness.click(host, "players")
+                    harness.has(host, "player_2") shouldBe false
+                    harness.click(host, "player_0", "player_1", "exit", "invite")
+                    gui.open(alpha)
+                    harness.click(alpha, "accept")
+                    alpha.addAttachment(harness.plugin, "arcduels.use", false)
+                    gui.open(bravo)
+                    harness.click(bravo, "accept")
+
+                    gui.activeFlowCount() shouldBe 0
+                    harness.manager.activeCount() shouldBe 0
+                    harness.players.forEach { harness.dialogs.current(it) shouldBe null }
+                    gui.close()
+                }
+            }
+        }
+    }
+
+    "a network invite fails before delivery or snapshot when duel access is missing or revoked" {
+        MockBukkitTestRuntime.open().use { paper ->
+            failOnUnsupportedMockBukkitOperation {
+                multiplayerHarness(paper, listOf("RemoteInvitee")).use { harness ->
+                    val sessions = mockk<DuelSessionManager>(relaxed = true)
+                    RemoteFixture(harness, sessions).use { fixture ->
+                        val player = harness.players.single()
+                        val denied = player.addAttachment(harness.plugin, "arcduels.use", false)
+                        fixture.deliver(fixture.offer(player))
+                        fixture.responses(GroupLobbyResponse.FAILED) shouldHaveSize 1
+                        fixture.gui.activeFlowCount() shouldBe 0
+                        player.nextComponentMessage() shouldBe null
+
+                        player.removeAttachment(denied)
+                        val offer = fixture.offer(player)
+                        fixture.deliver(offer)
+                        fixture.gui.openInvitation(player, offer.lobbyId)
+                        harness.click(player, "accept")
+                        player.addAttachment(harness.plugin, "arcduels.use", false)
+                        fixture.deliver(fixture.prepare(offer))
+
+                        verify(exactly = 0) { sessions.storeOriginSnapshot(any(), any(), true) }
+                        fixture.responses(GroupLobbyResponse.FAILED) shouldHaveSize 2
+                        fixture.gui.activeFlowCount() shouldBe 0
+                        harness.dialogs.current(player) shouldBe null
+                    }
                 }
             }
         }
@@ -81,16 +135,17 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                     val host = harness.players.first().apply { setLocale(Locale.ENGLISH) }
 
                     gui.open(host)
-                    (listOf(10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22)).forEach(host::click)
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_CONCRETE
-                    host.click(43)
-                    host.openInventory.topInventory.getItem(10).plainName() shouldBe "Candidate11"
-                    host.click(10)
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.GRAY_CONCRETE
-                    host.click(34)
-
-                    host.openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
-                    host.nextPlainMessage().contains("Select 3 to 12 participants") shouldBe true
+                    harness.click(host, "players")
+                    repeat(8) { harness.click(host, "player_$it") }
+                    harness.click(host, "next", "player_0", "player_1", "player_2")
+                    harness.dialogs.label("player_3") shouldBe "Candidate11"
+                    harness.click(host, "player_3")
+                    harness.body(host).contains("already has 12 players") shouldBe true
+                    harness.dialogs.label("player_3") shouldBe "Candidate11"
+                    harness.dialogs.label("player_2") shouldBe "✔ Candidate10"
+                    harness.click(host, "exit")
+                    harness.has(host, "invite") shouldBe true
+                    harness.body(host).contains("12 / 12") shouldBe true
                     harness.players.drop(1).all { it.nextComponentMessage() == null } shouldBe true
                     gui.close()
                 }
@@ -113,13 +168,11 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                     val host = harness.players[0].apply { setLocale(Locale.ENGLISH) }
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.invitePair(host)
 
-                    host.nextPlainMessage().contains("no suitable group arena", ignoreCase = true) shouldBe true
+                    harness.body(host).contains("no suitable group arena", ignoreCase = true) shouldBe true
                     harness.players.drop(1).all { it.nextComponentMessage() == null } shouldBe true
-                    host.openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+                    harness.has(host, "players") shouldBe true
                     harness.manager.activeCount() shouldBe 0
                     gui.close()
                 }
@@ -136,23 +189,21 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                     val alpha = harness.players[1].apply { setLocale(Locale.ENGLISH) }
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.invitePair(host)
                     val lobbyId = alpha.nextInvitationLobbyId()
 
                     val wrongId = UUID.randomUUID()
                     gui.openInvitation(alpha, wrongId)
-                    (alpha.openInventory.topInventory as Inventory?) shouldBe null
+                    harness.dialogs.current(alpha) shouldBe null
                     alpha.nextPlainMessage().contains("no longer available") shouldBe true
 
                     gui.openInvitation(host, lobbyId)
-                    host.openInventory.topInventory.getItem(34)?.type shouldBe Material.CLOCK
+                    harness.has(host, "cancel") shouldBe true
                     host.nextPlainMessage().contains("no longer available") shouldBe true
 
                     gui.openInvitation(alpha, lobbyId)
-                    alpha.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_CONCRETE
-                    alpha.assertOpenInventoryItemsNonItalic()
+                    harness.has(alpha, "accept") shouldBe true
+                    assertArtwork(harness.screen(alpha))
                     gui.close()
                 }
             }
@@ -174,15 +225,13 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                     val alpha = harness.players[1].apply { setLocale(Locale.ENGLISH) }
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.invitePair(host)
                     val lobbyId = alpha.nextInvitationLobbyId()
                     gui.openInvitation(alpha, lobbyId)
-                    alpha.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_CONCRETE
+                    harness.has(alpha, "accept") shouldBe true
 
                     clock.advance(Duration.ofSeconds(6))
-                    alpha.click(34)
+                    harness.click(alpha, "accept")
 
                     harness.manager.activeCount() shouldBe 0
                     gui.activeFlowCount() shouldBe 0
@@ -203,9 +252,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                     val bravo = harness.players[2].apply { setLocale(Locale.ENGLISH) }
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.invitePair(host)
                     val lobbyId = alpha.nextInvitationLobbyId()
                     requireNotNull(bravo.nextComponentMessage())
                     gui.openInvitation(alpha, lobbyId)
@@ -214,15 +261,15 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
 
                     gui.declineInvitation(alpha, lobbyId)
 
-                    (host.openInventory.topInventory as Inventory?) shouldBe null
-                    (alpha.openInventory.topInventory as Inventory?) shouldBe null
+                    harness.dialogs.current(host) shouldBe null
+                    harness.dialogs.current(alpha) shouldBe null
                     bravo.openInventory.topInventory shouldBe unrelated
                     host.nextPlainMessage().contains("declined") shouldBe true
 
                     gui.open(host)
                     gui.open(alpha)
-                    host.openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
-                    alpha.openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+                    harness.has(host, "players") shouldBe true
+                    harness.has(alpha, "players") shouldBe true
                     gui.close()
                 }
             }
@@ -240,17 +287,15 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                     val unrelated = Bukkit.createInventory(null, 9)
 
                     gui.open(host)
-                    host.click(10)
-                    host.click(11)
-                    host.click(34)
+                    harness.invitePair(host)
                     observer.openInventory(unrelated)
                     alpha.disconnect() shouldBe true
 
-                    (host.openInventory.topInventory as Inventory?) shouldBe null
+                    harness.dialogs.current(host) shouldBe null
                     observer.openInventory.topInventory shouldBe unrelated
                     host.nextPlainMessage().contains("left or became busy") shouldBe true
                     gui.open(host)
-                    host.openInventory.topInventory.getItem(36)?.type shouldBe Material.BLUE_STAINED_GLASS_PANE
+                    harness.has(host, "players") shouldBe true
                     gui.close()
                 }
             }
@@ -270,9 +315,9 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
 
                     gui.open(host)
 
-                    host.openInventory.topInventory.contents.filterNotNull()
-                        .filter { it.type == Material.PLAYER_HEAD }
-                        .map { it.plainName() } shouldContainExactly listOf("Free")
+                    harness.click(host, "players")
+                    harness.screen(host).buttons.filter { it.id.value.startsWith("player_") }
+                        .map { it.label.caption() } shouldContainExactly listOf("Free")
                     gui.close()
                 }
             }
@@ -290,18 +335,46 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                         requireNotNull(player.nextComponentMessage())
 
                         fixture.gui.openInvitation(player, offer.lobbyId)
-                        player.openInventory.topInventory.getItem(32)?.type shouldBe Material.BOW
-                        player.click(32, ClickType.RIGHT)
-                        player.click(32, ClickType.RIGHT)
-                        player.openInventory.topInventory.getItem(32)?.type shouldBe Material.NETHERITE_AXE
-                        player.click(34)
-                        player.click(32, ClickType.RIGHT)
-                        player.click(34)
+                        harness.body(player).contains("Archer") shouldBe true
+                        harness.click(player, "kits", "kit_2")
+                        harness.body(player).contains("Berserker") shouldBe true
+                        val staleKit = harness.dialogs.key(player, "kits")
+                        val staleAccept = harness.dialogs.key(player, "accept")
+                        harness.click(player, "accept")
+                        harness.dialogs.dispatch(player, staleKit)
+                        harness.dialogs.dispatch(player, staleAccept)
 
-                        player.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_DYE
-                        player.openInventory.topInventory.getItem(32)?.type shouldBe Material.NETHERITE_AXE
-                        player.assertOpenInventoryItemsNonItalic()
+                        harness.has(player, "accept") shouldBe false
+                        harness.has(player, "kits") shouldBe false
+                        harness.has(player, "leave") shouldBe true
+                        harness.body(player).contains("Berserker") shouldBe true
+                        assertArtwork(harness.screen(player))
                         fixture.responses(GroupLobbyResponse.ACCEPTED).map { it.kitId } shouldContainExactly listOf(KitId("berserker"))
+                    }
+                }
+            }
+        }
+    }
+
+    "network preparation must carry the personal kit the invitee accepted" {
+        MockBukkitTestRuntime.open().use { paper ->
+            failOnUnsupportedMockBukkitOperation {
+                multiplayerHarness(paper, listOf("RemoteInvitee")).use { harness ->
+                    val sessions = mockk<DuelSessionManager>(relaxed = true)
+                    every { sessions.storeOriginSnapshot(any(), any(), true) } returns CompletableFuture.completedFuture(mockk())
+                    RemoteFixture(harness, duelSessions = sessions).use { fixture ->
+                        val player = harness.players.single()
+                        val offer = fixture.offer(player, kitPolicy = MultiplayerKitPolicy.PER_PLAYER, sharedKitId = null)
+                        fixture.deliver(offer)
+                        fixture.gui.openInvitation(player, offer.lobbyId)
+                        harness.click(player, "kits", "kit_2", "accept")
+                        val changed = fixture.prepare(offer).copy(
+                            participantKits = mapOf(PlayerId(player.uniqueId) to KitId("archer")),
+                        )
+                        fixture.deliver(changed)
+                        fixture.responses(GroupLobbyResponse.FAILED) shouldHaveSize 1
+                        verify(exactly = 0) { sessions.storeOriginSnapshot(any(), any(), true) }
+                        fixture.observed.none { it.type == GroupLobbyMessageType.READY } shouldBe true
                     }
                 }
             }
@@ -320,12 +393,17 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                         fixture.gui.openInvitation(player, offer.lobbyId)
                         fixture.failLocalPublishes()
 
-                        player.click(34)
+                        harness.click(player, "accept")
 
-                        player.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_CONCRETE
+                        harness.has(player, "accept") shouldBe true
                         fixture.responses(GroupLobbyResponse.ACCEPTED) shouldHaveSize 0
                         fixture.gui.activeFlowCount() shouldBe 1
-                        player.nextPlainMessage().contains("unavailable") shouldBe true
+                        harness.body(player).contains("unavailable") shouldBe true
+                        harness.click(player, "decline")
+                        harness.has(player, "accept") shouldBe true
+                        fixture.resumeLocalPublishes()
+                        harness.click(player, "accept")
+                        fixture.responses(GroupLobbyResponse.ACCEPTED) shouldHaveSize 1
                     }
                 }
             }
@@ -349,7 +427,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
 
                         fixture.gui.openInvitation(player, offer.lobbyId)
 
-                        (player.openInventory.topInventory as Inventory?) shouldBe null
+                        harness.dialogs.current(player) shouldBe null
                         player.nextPlainMessage().contains("no longer available") shouldBe true
                         fixture.gui.activeFlowCount() shouldBe 0
                     }
@@ -405,7 +483,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                         fixture.deliver(offer)
                         requireNotNull(player.nextComponentMessage())
                         fixture.gui.openInvitation(player, offer.lobbyId)
-                        player.click(34)
+                        harness.click(player, "accept")
                         val acceptedWindow =
                             CrossServerGroupMessage.MAX_FUTURE_TTL_MILLIS +
                                 CrossServerGroupMessage.CLOCK_SKEW_ALLOWANCE_MILLIS
@@ -443,7 +521,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                         fixture.gui.declineInvitation(player, offer.lobbyId)
                         fixture.gui.declineInvitation(player, offer.lobbyId)
 
-                        (player.openInventory.topInventory as Inventory?) shouldBe null
+                        harness.dialogs.current(player) shouldBe null
                         fixture.responses(GroupLobbyResponse.DECLINED) shouldHaveSize 1
                         player.nextPlainMessage().contains("declined") shouldBe true
                         player.nextPlainMessage().contains("no longer available") shouldBe true
@@ -468,12 +546,12 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
 
                         paper.performTicks(2)
 
-                        player.openInventory.topInventory.getItem(34)?.type shouldBe Material.LIME_CONCRETE
+                        harness.has(player, "accept") shouldBe true
                         fixture.responses(GroupLobbyResponse.FAILED) shouldHaveSize 0
                         clock.advance(Duration.ofMillis(101))
                         paper.performTicks(2)
 
-                        (player.openInventory.topInventory as Inventory?) shouldBe null
+                        harness.dialogs.current(player) shouldBe null
                         fixture.responses(GroupLobbyResponse.FAILED).map { it.lobbyId } shouldContainExactly listOf(first.lobbyId)
                         player.nextPlainMessage().contains("expired") shouldBe true
 
@@ -532,7 +610,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                         fixture.deliver(offer)
                         requireNotNull(player.nextComponentMessage())
                         fixture.gui.openInvitation(player, offer.lobbyId)
-                        player.click(34)
+                        harness.click(player, "accept")
 
                         fixture.deliver(fixture.prepare(offer))
                         paper.performTicks(2)
@@ -567,7 +645,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                         fixture.deliver(offer)
                         requireNotNull(player.nextComponentMessage())
                         fixture.gui.openInvitation(player, offer.lobbyId)
-                        player.click(34)
+                        harness.click(player, "accept")
 
                         val prepare = fixture.prepare(offer)
                         fixture.deliver(prepare)
@@ -576,6 +654,8 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
 
                         snapshot.complete(mockk())
                         paper.performTicks(2)
+                        fixture.deliver(prepare.copy(messageId = "${prepare.messageId}:after-ready"))
+                        verify(exactly = 1) { duelSessions.storeOriginSnapshot(any(), player, true) }
 
                         fixture.observed.filter { it.type == GroupLobbyMessageType.READY && it.sourceServer == fixture.localServer } shouldHaveSize 1
                         transfers shouldContainExactly listOf(player.uniqueId to fixture.hostServer)
@@ -612,7 +692,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                             fixture.deliver(offer)
                             requireNotNull(player.nextComponentMessage())
                             fixture.gui.openInvitation(player, offer.lobbyId)
-                            player.click(34)
+                            harness.click(player, "accept")
 
                             val prepare = fixture.prepare(offer)
                             fixture.deliver(prepare)
@@ -662,7 +742,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                         fixture.deliver(offer)
                         requireNotNull(player.nextComponentMessage())
                         fixture.gui.openInvitation(player, offer.lobbyId)
-                        player.click(34)
+                        harness.click(player, "accept")
                         fixture.deliver(fixture.prepare(offer))
                         paper.performTicks(2)
 
@@ -715,7 +795,7 @@ class MultiplayerInvitationMockBukkitTest : StringSpec({
                         fixture.deliver(offer)
                         requireNotNull(player.nextComponentMessage())
                         fixture.gui.openInvitation(player, offer.lobbyId)
-                        player.click(34)
+                        harness.click(player, "accept")
                         fixture.deliver(fixture.prepare(offer))
                         verify(exactly = 1) { duelSessions.storeOriginSnapshot(any(), player, true) }
 
@@ -776,6 +856,10 @@ private class RemoteFixture(
 
     fun failLocalPublishes() {
         localRedis.failPublish = true
+    }
+
+    fun resumeLocalPublishes() {
+        localRedis.failPublish = false
     }
 
     fun offer(
@@ -871,12 +955,3 @@ private fun PlayerMock.nextInvitationLobbyId(): UUID =
 
 private fun PlayerMock.nextPlainMessage(): String =
     PlainTextComponentSerializer.plainText().serialize(requireNotNull(nextComponentMessage()))
-
-private fun PlayerMock.assertOpenInventoryItemsNonItalic() {
-    openInventory.topInventory.contents.filterNotNull().forEach { item ->
-        item.itemMeta.displayName()?.decoration(TextDecoration.ITALIC) shouldBe TextDecoration.State.FALSE
-        item.itemMeta.lore().orEmpty().forEach { line ->
-            line.decoration(TextDecoration.ITALIC) shouldBe TextDecoration.State.FALSE
-        }
-    }
-}

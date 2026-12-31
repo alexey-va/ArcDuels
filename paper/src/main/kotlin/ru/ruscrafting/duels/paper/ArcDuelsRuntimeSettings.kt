@@ -41,7 +41,6 @@ data class ArcDuelsRuntimeSettings(
     val multiplayerFinishDelayTicks: Long,
     val multiplayerDefaultLayout: MultiplayerLayout,
     val multiplayerDefaultKitPolicy: MultiplayerKitPolicy,
-    val guiArenaNameInputTimeout: Duration,
     val guiLeaderboardLimit: Int,
     val guiHistoryLimit: Int,
     val ownInventoryEnabled: Boolean = true,
@@ -89,9 +88,6 @@ data class ArcDuelsRuntimeSettings(
         require(multiplayerFinishDelayTicks in 0L..200L) {
             "multiplayer.finish-delay-ticks must be between 0 and 200"
         }
-        require(guiArenaNameInputTimeout in MIN_GUI_INPUT_TIMEOUT..MAX_GUI_INPUT_TIMEOUT) {
-            "gui.arena-name-input-timeout-seconds must be between 5 and 300"
-        }
         require(guiLeaderboardLimit in 1..100) { "gui.leaderboard-limit must be between 1 and 100" }
         require(guiHistoryLimit in 1..100) { "gui.history-limit must be between 1 and 100" }
     }
@@ -109,8 +105,6 @@ data class ArcDuelsRuntimeSettings(
         private val MAX_TRANSFER_TIMEOUT = Duration.ofSeconds(120)
         private val MIN_INVITATION_TIMEOUT = Duration.ofSeconds(5)
         private val MAX_INVITATION_TIMEOUT = Duration.ofSeconds(600)
-        private val MIN_GUI_INPUT_TIMEOUT = Duration.ofSeconds(5)
-        private val MAX_GUI_INPUT_TIMEOUT = Duration.ofSeconds(300)
 
         /** Parses and validates both reloadable values and the restart-only comparison baseline. */
         fun parse(configuration: Configuration): ArcDuelsRuntimeSettingsCandidate =
@@ -425,10 +419,6 @@ object ArcDuelsRuntimeSettingsParser {
                         configuration.enum("multiplayer.defaults.layout", MultiplayerLayout.FREE_FOR_ALL),
                     multiplayerDefaultKitPolicy =
                         configuration.enum("multiplayer.defaults.kit-policy", MultiplayerKitPolicy.SHARED),
-                    guiArenaNameInputTimeout =
-                        Duration.ofSeconds(
-                            configuration.long("gui.arena-name-input-timeout-seconds", 60L, 5L..300L),
-                        ),
                     guiLeaderboardLimit = configuration.int("gui.leaderboard-limit", 100, 1..100),
                     guiHistoryLimit = configuration.int("gui.history-limit", 100, 1..100),
                     ownInventoryEnabled = configuration.boolean("own-inventory.enabled", true),
