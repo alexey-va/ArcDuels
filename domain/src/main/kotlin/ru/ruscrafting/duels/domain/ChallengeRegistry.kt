@@ -96,12 +96,14 @@ class ChallengeRegistry(
         challenge: DuelChallenge,
         acceptedAt: Instant,
         transferTimeout: Duration,
+        creationClockSkew: Duration = Duration.ZERO,
     ): Boolean =
         synchronized(lock) {
             val now = clock.instant()
+            val beforeCreation = acceptedAt == challenge.createdAt && Duration.between(now, acceptedAt) <= creationClockSkew
             if (challenge.status != ChallengeStatus.ACCEPTED ||
                 acceptedAt < challenge.createdAt || acceptedAt >= challenge.expiresAt ||
-                acceptedAt > now || Duration.between(acceptedAt, now) >= transferTimeout
+                (acceptedAt > now && !beforeCreation) || Duration.between(acceptedAt, now) >= transferTimeout
             ) return@synchronized false
 
             val existing = pending[challenge.id] ?: terminal[challenge.id]

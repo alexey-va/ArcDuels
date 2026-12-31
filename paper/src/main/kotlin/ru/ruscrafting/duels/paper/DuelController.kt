@@ -279,6 +279,11 @@ class DuelController(
             return
         }
         val acceptedAt = clock.instant()
+        // A rejected timestamp must never consume the offer or initiate a one-sided transfer.
+        if (acceptedAt < challenge.createdAt) {
+            player.sendMessage(locales.notice(player, "controller.network-unavailable"))
+            return
+        }
         val accepted =
             runCatching { challenges.resolve(challenge.id, PlayerId(player.uniqueId), ChallengeStatus.ACCEPTED) }
                 .getOrElse {
@@ -676,8 +681,9 @@ class DuelController(
         val acceptedAt = if (message.challenge.status == ChallengeStatus.ACCEPTED) {
             val at = NetworkAcceptanceId.read(message, receivedAt) ?: return
             val timeout = runtimeSettings()?.transferTimeout ?: transferTimeout
-            if (!challenges.registerNetworkAcceptance(message.challenge, at, timeout)) return
-            at
+            if (!challenges.registerNetworkAcceptance(message.challenge, at, timeout, NetworkAcceptanceId.clockSkew)) return
+            // Clock skew does not extend the local transfer window.
+            minOf(at, receivedAt)
         } else {
             val existing = challenges.find(message.challenge.id)
             if (existing != null && existing.status != ChallengeStatus.PENDING && existing.status != ChallengeStatus.EXPIRED) return

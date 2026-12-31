@@ -148,6 +148,41 @@ class DuelChallengeLifecycleTest : StringSpec({
         }
     }
 
+    "a target clock preceding creation leaves the offer available for a timely retry" {
+        withChallenges(network = true) {
+            val offer = remoteOffer()
+            now = offer.challenge.createdAt.minusMillis(2)
+            receive(offer)
+            controller.accept(target, offer.challenge.id)
+            registry.find(offer.challenge.id)?.status shouldBe ChallengeStatus.PENDING
+            verify(exactly = 0) { bus.publish(any()) }
+            now = offer.challenge.createdAt
+            controller.accept(target, offer.challenge.id)
+            registry.find(offer.challenge.id)?.status shouldBe ChallengeStatus.ACCEPTED
+            verify(exactly = 1) { bus.publish(any()) }
+        }
+    }
+
+    "a valid decision can arrive just before creation on the arena clock but never far in the future" {
+        withChallenges(network = true) {
+            val offer = remoteOffer()
+            val accepted = offer.copy(
+                type = ChallengeMessageType.RESOLUTION,
+                targetCurrentServer = remote,
+                challenge = offer.challenge.copy(status = ChallengeStatus.ACCEPTED),
+                matchServer = local,
+                messageId = NetworkAcceptanceId.encode(offer.challenge.id, remote, offer.challenge.createdAt),
+            )
+            now = offer.challenge.createdAt.minusSeconds(6)
+            receive(accepted)
+            registry.find(offer.challenge.id) shouldBe null
+            now = offer.challenge.createdAt.minusMillis(2)
+            receive(accepted)
+            registry.find(offer.challenge.id)?.status shouldBe ChallengeStatus.ACCEPTED
+            verify(exactly = 1) { sessions.expectNetworkMatch(any()) }
+        }
+    }
+
     "a late acceptance on a third-party arena host never reserves players or starts a match" {
         withChallenges(network = true) {
             val offer = remoteOffer()
